@@ -131,8 +131,22 @@ async def receive(u,c):
   except (ValueError,AssertionError):return await m.reply_text(t(uid,'القيمة غير صحيحة، حاول مرة أخرى','Invalid value, try again'))
   d['stage']='config';return await config(c,m,uid,d)
  await panel(c,m,welcome(uid),reply_markup=home(uid))
+def start_web_server():
+ import threading
+ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+ class HealthHandler(BaseHTTPRequestHandler):
+  def do_GET(self):
+   self.send_response(200)
+   self.send_header('Content-Type', 'text/plain; charset=utf-8')
+   self.end_headers()
+   self.wfile.write(b'Attendance Pro web process is running')
+ server = ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', '10000'))), HealthHandler)
+ threading.Thread(target=server.serve_forever, daemon=True).start()
+ print('HTTP server listening on port', server.server_port, flush=True)
+
 def main():
  token=os.getenv('ATTENDANCE_BOT_TOKEN');
  if not token or not ADMIN:raise SystemExit('Set ATTENDANCE_BOT_TOKEN and ATTENDANCE_ADMIN_ID first')
+ start_web_server()
  app=Application.builder().token(token).build();app.add_handler(CommandHandler('start',start));app.add_handler(CommandHandler('admin',admin));app.add_handler(CommandHandler(['mode','price','quota','wallet'],adminset));app.add_handler(CallbackQueryHandler(callback));app.add_handler(MessageHandler(~filters.COMMAND,receive));app.run_polling()
 if __name__=='__main__':main()
