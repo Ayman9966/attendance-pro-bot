@@ -73,7 +73,7 @@ def user(uid):
  DB.execute('INSERT OR IGNORE INTO users(id) VALUES (?)',(uid,)); DB.commit(); return DB.execute('SELECT * FROM users WHERE id=?',(uid,)).fetchone()
 def t(uid,ar,en): return ar if user(uid)['lang']=='ar' else en
 def kb(*rows): return K([[B(label,callback_data=key) for label,key in row] for row in rows])
-def home(uid): return kb([(t(uid,'📊 إنشاء تقرير جديد','📊 New report'),'new')],[(t(uid,'💳 الأسعار','💳 Pricing'),'pricing'),(t(uid,'👤 حسابي','👤 My account'),'account')],[('🌐 العربية / English','language'),(t(uid,'ℹ️ المساعدة','ℹ️ Help'),'help')])
+def home(uid): return kb([(t(uid,'📊 إنشاء تقرير جديد','📊 New report'),'new')],[(t(uid,'💳 الأسعار والشحن','💳 Pricing & top-up'),'pricing'),(t(uid,'👤 حسابي','👤 My account'),'account')],[('🌐 العربية / English','language'),(t(uid,'ℹ️ المساعدة','ℹ️ Help'),'help')])
 def welcome(uid):
  r=user(uid); balance=t(uid,'الاستخدام مجاني حالياً','Currently free') if setting('mode')=='free' else t(uid,f'تقارير مجانية: {max(0,int(setting("quota"))-r["used"])} | رصيد مدفوع: {r["credits"]}',f'Free reports: {max(0,int(setting("quota"))-r["used"])} | Paid credits: {r["credits"]}')
  return t(uid,'📊 Attendance Pro\n━━━━━━━━━━━━━━\nأهلاً بيك! حوّل ملف البصمة لتقرير جاهز في دقائق.\n\n','📊 Attendance Pro\n━━━━━━━━━━━━━━\nTurn your fingerprint file into a ready-to-use report.\n\n')+balance
@@ -764,8 +764,7 @@ def track(u):
     DB.execute('UPDATE users SET first_name=?,username=?,created_at=coalesce(created_at,?),last_active=? WHERE id=?',(a.first_name,a.username,now,now,a.id));DB.commit()
 
 def welcome(uid):
-    r=user(uid); p=cents(setting('price')); n=r['wallet_balance']//p
-    return t(uid,f'📊 Attendance Pro\n━━━━━━━━━━━━━━\nالرصيد: {money(r["wallet_balance"])} ج.م\nالتقارير المدفوعة المتاحة: {n}\n'+('الاستخدام مجاني حالياً' if setting('mode')=='free' else ''),f'📊 Attendance Pro\n━━━━━━━━━━━━━━\nBalance: {money(r["wallet_balance"])} EGP\nAvailable paid reports: {n}\n'+('Currently free' if setting('mode')=='free' else ''))
+    return t(uid,'📊 أهلاً بيك في Attendance Pro\n\nحوّل ملف البصمة لتقرير Excel احترافي بكل سهولة.\n\n✅ الحضور والغياب.\n✅ التأخير والانصراف المبكر.\n✅ ساعات العمل والإضافي.\n✅ البصمات الناقصة.\n\n⚡ وفّر وقتك وسيب الحسابات علينا!\n\n🚀 اضغط على «إنشاء تقرير جديد» وارفع ملف البصمة وابدأ دلوقتي.','📊 Welcome to Attendance Pro\n\nTurn your fingerprint attendance file into a professional Excel report with ease.\n\n✅ Attendance and absences.\n✅ Late arrivals and early departures.\n✅ Working hours and overtime.\n✅ Missing punches.\n\n⚡ Save time and leave the calculations to us!\n\n🚀 Tap “New report”, upload your fingerprint file and get started now.')
 
 def account_text(uid):
     r=user(uid);p=cents(setting('price'));n=r['wallet_balance']//p;free=max(0,int(setting('quota'))-r['used'])
