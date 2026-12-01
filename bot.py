@@ -54,7 +54,7 @@ async def callback(u,c):
   pid=int(x.split(':')[1]); p=DB.execute('SELECT * FROM payments WHERE id=? AND status="pending"',(pid,)).fetchone()
   if not p:return await m.reply_text('Already handled')
   ok=x.startswith('approve'); DB.execute('UPDATE payments SET status=? WHERE id=?',('approved' if ok else 'rejected',pid));
-  if ok: DB.execute('UPDATE users SET credits=credits+1 WHERE id=?',(p['uid'],))
+  if ok: DB.execute('UPDATE users SET credits=credits+1 WHERE id=?',(p['uid'],)); event('payment',float(p['price']))
   DB.commit(); await m.reply_text('Approved' if ok else 'Rejected'); await c.bot.send_message(p['uid'],t(p['uid'],'تم تأكيد الدفع. اضغط إنشاء التقرير أو ابدأ تقرير جديد.' if ok else 'تم رفض الدفع.','Payment approved. Generate your report or start a new one.' if ok else 'Payment rejected.')); return
  if d.get('busy'):return await panel(c,m,t(uid,'جاري التحليل','Processing'))
  if x=='home':reset(d);return await panel(c,m,welcome(uid),reply_markup=home(uid))
@@ -100,13 +100,13 @@ async def callback(u,c):
      except asyncio.TimeoutError:proc.kill();await proc.communicate();raise ValueError('Timeout')
      if proc.returncode:raise ValueError('Invalid input or settings')
      with out.open('rb') as f:await m.reply_document(f,filename=out.name,caption=t(uid,'تقرير الحضور جاهز','Your attendance report is ready'))
-     DB.execute('UPDATE users SET used=used+1, credits=credits-? WHERE id=?',(int(paid),uid));DB.commit()
+     DB.execute('UPDATE users SET used=used+1, credits=credits-? WHERE id=?',(int(paid),uid)); event('success');DB.commit()
    old=d.get('_panel'); reset(d);d.pop('_panel',None);
    if old:
     try: await c.bot.delete_message(m.chat_id,old)
     except Exception: pass
    await panel(c,m,t(uid,'✅ التقرير جاهز.','✅ Report ready.'),reply_markup=home(uid))
-  except Exception as e: await panel(c,m,t(uid,'تعذر إنشاء التقرير. راجع الأعمدة والإعدادات. لم يتم خصم رصيد.','Report failed. Check columns and settings. No credit charged.'),kb([(t(uid,'رجوع','Back'),'back')]))
+  except Exception as e: event('failure'); DB.commit(); await panel(c,m,t(uid,'تعذر إنشاء التقرير. راجع الأعمدة والإعدادات. لم يتم خصم رصيد.','Report failed. Check columns and settings. No credit charged.'),kb([(t(uid,'رجوع','Back'),'back')]))
   finally:d.pop('busy',None)
 async def receive(u,c):
  m=u.message;uid=m.from_user.id;d=c.user_data;stage=d.get('stage','');user(uid)
@@ -152,7 +152,7 @@ def main():
  token=os.getenv('ATTENDANCE_BOT_TOKEN');
  if not token or not ADMIN:raise SystemExit('Set ATTENDANCE_BOT_TOKEN and ATTENDANCE_ADMIN_ID first')
  start_web_server()
- app=Application.builder().token(token).build();app.add_handler(CommandHandler('start',start));app.add_handler(CommandHandler('admin',admin));app.add_handler(CommandHandler(['mode','price','quota','wallet'],adminset));app.add_handler(CallbackQueryHandler(callback));app.add_handler(MessageHandler(~filters.COMMAND,receive));app.run_polling()
+ app=Application.builder().token(token).post_init(backup_start).post_shutdown(backup_stop).build();app.add_handler(CommandHandler('start',start));app.add_handler(CommandHandler('admin',admin));app.add_handler(CommandHandler(['mode','price','quota','wallet'],adminset));app.add_handler(CallbackQueryHandler(callback));app.add_handler(MessageHandler(~filters.COMMAND,receive));app.run_polling()
 # UI and input normalization layer
 import json, io
 import pandas as pd
@@ -355,5 +355,102 @@ async def admin(u,c):
     n=DB.execute('SELECT count(*),coalesce(sum(used),0) FROM users').fetchone()
     await panel(c,u.effective_message,f'Admin | الإدارة\nUsers: {n[0]} | Reports: {n[1]}\nMode: {setting("mode")} | Price: {setting("price")} EGP | Quota: {setting("quota")}',kb([('Free','adm:mode:free'),('Paid','adm:mode:paid')],[(str(v)+' EGP',f'adm:price:{v}') for v in (25,50,100)],[(str(v)+' free',f'adm:quota:{v}') for v in (0,1,3)],[('Home','home')]))
 
-if __name__=='__main__':main()
 
+
+
+# Admin dashboard and daily SQLite snapshots
+from zoneinfo import ZoneInfo
+import logging
+DB.execute('CREATE TABLE IF NOT EXISTS events(kind TEXT, day TEXT, amount REAL DEFAULT 0)')
+for k,v in [('last_backup',''),('maintenance','0')]: DB.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',(k,v))
+DB.commit()
+def cairo_now(): return datetime.now(ZoneInfo('Africa/Cairo'))
+def event(kind,amount=0): DB.execute('INSERT INTO events VALUES (?,?,?)',(kind,cairo_now().date().isoformat(),amount))
+def scalar(sql,args=()): return DB.execute(sql,args).fetchone()[0]
+async def send_backup(bot):
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'attendance_bot.db'
+        with sqlite3.connect(path) as dest: DB.backup(dest)
+        with path.open('rb') as f: await bot.send_document(ADMIN,f,filename='attendance_bot.db',caption='💾 نسخة احتياطية — '+cairo_now().strftime('%d/%m/%Y %H:%M'))
+async def backup_loop(app):
+    while True:
+        try:
+            today=cairo_now().date().isoformat()
+            if setting('last_backup')!=today:
+                await send_backup(app.bot)
+                DB.execute('UPDATE settings SET v=? WHERE k="last_backup"',(today,)); DB.commit()
+        except Exception: logging.exception('Daily backup failed; retrying')
+        await asyncio.sleep(60)
+async def backup_start(app): app.bot_data['backup_task']=asyncio.create_task(backup_loop(app))
+async def backup_stop(app):
+    task=app.bot_data.get('backup_task')
+    if task:
+        task.cancel()
+        try: await task
+        except asyncio.CancelledError: pass
+async def admin(u,c):
+    if u.effective_user.id!=ADMIN:return
+    c.user_data.pop('admin_input',None)
+    today=cairo_now().date().isoformat(); month=today[:7]+'%'
+    pending=scalar('SELECT count(*) FROM payments WHERE status="pending"')
+    n=scalar('SELECT count(*) FROM users'); success=scalar('SELECT coalesce(sum(used),0) FROM users')
+    daily=scalar('SELECT count(*) FROM events WHERE kind="success" AND day=?',(today,)); failed=scalar('SELECT count(*) FROM events WHERE kind="failure"')
+    income=lambda pattern: scalar('SELECT coalesce(sum(amount),0) FROM events WHERE kind="payment" AND day LIKE ?',(pattern,))
+    text=f'🛡️ لوحة الإدارة | Attendance Pro\n━━━━━━━━━━━━━━\n📊 إحصائيات الاستخدام\nإجمالي العملاء: {n}\nتقارير اليوم: {daily}\nالتقارير الناجحة: {success}\nالتقارير الفاشلة: {failed}\n\n💰 الإحصائيات المالية\nإيرادات اليوم: {income(today):g} ج.م\nإيرادات الشهر: {income(month):g} ج.م\nمدفوعات قيد المراجعة: {pending}\n\n⚙️ إعدادات الخدمة\nحالة الخدمة: '+('صيانة' if setting('maintenance')=='1' else '🟢 تعمل')+'\nنظام التشغيل: '+('مجاني' if setting('mode')=='free' else 'مدفوع')+f'\nسعر التقرير: {setting("price")} ج.م\nالتجربة المجانية: {setting("quota")} تقرير\n\nآخر نسخة تلقائية: {setting("last_backup") or "لم ترسل بعد"}'
+    await panel(c,u.effective_message,text,kb([(f'💳 مراجعة المدفوعات ({pending})','a:payments')],[('👥 إدارة العملاء','a:users'),('⚙️ إعدادات الخدمة','a:settings')],[('📊 تقرير الاستخدام','a:report'),('🎁 إضافة رصيد','a:credit')],[('📢 إرسال إعلان','a:broadcast'),('💾 نسخة احتياطية','a:backup')],[('🔄 تحديث البيانات','a:home'),('🏠 القائمة الرئيسية','home')]))
+previous_callback=callback; previous_receive=receive
+async def callback(u,c):
+    x=u.callback_query.data; uid=u.effective_user.id; m=u.effective_message; d=c.user_data
+    if not x.startswith('a:'):
+        if uid!=ADMIN and setting('maintenance')=='1' and x in ('new','run','buy'):
+            await u.callback_query.answer('الخدمة تحت الصيانة',show_alert=True);return
+        return await previous_callback(u,c)
+    await u.callback_query.answer()
+    if uid!=ADMIN:return
+    key=x[2:]; back=[('↩ لوحة الإدارة','a:home')]; d.pop('admin_input',None)
+    if key=='home':return await admin(u,c)
+    if key=='settings':return await panel(c,m,'⚙️ إعدادات الخدمة',kb([('مجاني','adm:mode:free'),('مدفوع','adm:mode:paid')],[('تعديل السعر','a:price'),('التجربة المجانية','a:quota')],[('رقم المحفظة','a:wallet'),('تبديل الصيانة','a:maintenance')],back))
+    if key=='maintenance':
+        DB.execute('UPDATE settings SET v=? WHERE k="maintenance"',('0' if setting('maintenance')=='1' else '1',));DB.commit();return await admin(u,c)
+    if key=='backup':
+        try: await send_backup(c.bot)
+        except Exception: return await panel(c,m,'تعذر إرسال النسخة. حاول مرة أخرى.',kb(back))
+        d.pop('_panel',None);return await admin(u,c)
+    if key=='payments':
+        rows=DB.execute('SELECT * FROM payments WHERE status="pending" ORDER BY id DESC LIMIT 20').fetchall()
+        return await panel(c,m,'💳 المدفوعات المعلقة — راجع صورة التحويل الأصلية قبل الموافقة.\n'+('\n'.join(f'#{r["id"]} | {r["uid"]} | {r["price"]} ج.م' for r in rows) or 'لا توجد طلبات'),kb(*[[(f'قبول #{r["id"]}',f'approve:{r["id"]}'),('رفض',f'reject:{r["id"]}')] for r in rows],back))
+    if key=='report':
+        import csv
+        buf=io.StringIO(); w=csv.writer(buf);w.writerow(['day','kind','count','amount']);w.writerows(DB.execute('SELECT day,kind,count(*),sum(amount) FROM events GROUP BY day,kind ORDER BY day DESC'));await m.reply_document(io.BytesIO(buf.getvalue().encode('utf-8-sig')),filename='usage.csv');d.pop('_panel',None);return await admin(u,c)
+    if key=='confirm_broadcast':
+        msg=d.pop('broadcast_text',None)
+        if not msg:return await admin(u,c)
+        ok=0
+        for r in DB.execute('SELECT id FROM users').fetchall():
+            try: await c.bot.send_message(r[0],msg);ok+=1
+            except Exception: pass
+            await asyncio.sleep(.06)
+        return await panel(c,m,f'تم الإرسال إلى {ok} عميل',kb(back))
+    prompts={'price':'اكتب السعر بالجنيه','quota':'اكتب عدد التقارير المجانية','wallet':'اكتب رقم المحفظة','users':'اكتب Telegram ID للعميل','credit':'اكتب ID العميل ثم عدد التقارير، مثال: 123456 2','broadcast':'اكتب نص الإعلان'}
+    if key in prompts:d['admin_input']=key;return await panel(c,m,prompts[key],kb(back))
+async def receive(u,c):
+    d=c.user_data;m=u.effective_message;k=d.get('admin_input')
+    if u.effective_user.id!=ADMIN or not k:return await previous_receive(u,c)
+    v=(m.text or '').strip();back=[('↩ لوحة الإدارة','a:home')]
+    try:
+        if k in ('price','quota','wallet'):
+            if k=='wallet': assert re.fullmatch(r'01\d{9}',v)
+            else: assert v.isdigit() and 0<=int(v)<=100000 and (k!='price' or int(v)>0)
+            DB.execute('UPDATE settings SET v=? WHERE k=?',(v,k));DB.commit()
+        elif k=='users':
+            r=DB.execute('SELECT * FROM users WHERE id=?',(int(v),)).fetchone();return await panel(c,m,f'العميل: {r["id"]}\nالتقارير: {r["used"]}\nالرصيد: {r["credits"]}' if r else 'العميل غير موجود',kb(back))
+        elif k=='credit':
+            uid,n=map(int,v.split());assert 0<n<=10000;cur=DB.execute('UPDATE users SET credits=credits+? WHERE id=?',(n,uid));assert cur.rowcount;DB.commit()
+        elif k=='broadcast':
+            assert 0<len(v)<=3500;d['broadcast_text']=v;d.pop('admin_input',None);return await panel(c,m,'تأكيد إرسال الإعلان؟\n\n'+v,kb([('تأكيد الإرسال','a:confirm_broadcast')],back))
+    except (ValueError,AssertionError):return await panel(c,m,'قيمة غير صحيحة، حاول مرة أخرى.',kb(back))
+    d.pop('admin_input',None)
+    try: await m.delete()
+    except Exception: pass
+    return await admin(u,c)
+if __name__=='__main__':main()
