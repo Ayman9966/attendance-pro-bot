@@ -1,4 +1,5 @@
 import os, sqlite3, asyncio, tempfile, sys, re, calendar
+from decimal import Decimal
 from pathlib import Path
 from datetime import date
 from telegram import Update, InlineKeyboardButton as B, InlineKeyboardMarkup as K
@@ -42,10 +43,25 @@ async def config(c,msg,uid,d):
 async def admin(u,c):
  if u.effective_user.id!=ADMIN:return
  n=DB.execute('SELECT count(*),coalesce(sum(used),0) FROM users').fetchone(); await u.effective_message.reply_text(f'Users: {n[0]} | Reports: {n[1]}\nMode: {setting("mode")} | Price: {setting("price")} EGP | Free quota: {setting("quota")}\n/mode free or paid\n/price 50\n/quota 1\n/wallet 010xxxxxxxx')
+def valid_price(value):
+ value=value.strip().translate(str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫','01234567890123456789.'))
+ if not re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,2})?',value): raise ValueError('Invalid price')
+ n=Decimal(value)
+ if not 0<n<=100000: raise ValueError('Invalid price')
+ return format(n.normalize(),'f')
+
+async def progress(c,m,uid,percent,ar,en):
+ bar='█'*(percent//10)+'░'*(10-percent//10)
+ try: await panel(c,m,t(uid,'⏳ جاري إنشاء التقرير','⏳ Generating report')+'\n━━━━━━━━━━━━━━\n'+bar+f'  {percent}%\n\n'+t(uid,ar,en))
+ except Exception: pass  # UI failure must not interrupt report generation
+
 async def adminset(u,c):
  if u.effective_user.id!=ADMIN:return
  k=u.message.text.split()[0].split('@')[0][1:]; v=' '.join(c.args)
- if (k=='mode' and v not in ('free','paid')) or (k in ('price','quota') and (not v.isdigit() or int(v)>100000)) or (k=='wallet' and not re.fullmatch(r'01\d{9}',v)):return await u.message.reply_text('Invalid value')
+ if k=='price':
+  try: v=valid_price(v)
+  except ValueError: return await u.message.reply_text('Invalid price')
+ if (k=='mode' and v not in ('free','paid')) or (k=='quota' and (not v.isdigit() or int(v)>100000)) or (k=='wallet' and not re.fullmatch(r'01\d{9}',v)):return await u.message.reply_text('Invalid value')
  DB.execute('UPDATE settings SET v=? WHERE k=?',(v,k)); DB.commit(); await u.message.reply_text('Saved')
 async def callback(u,c):
  q=u.callback_query; await q.answer(); uid=q.from_user.id; d=c.user_data; x=q.data; m=q.message
@@ -85,7 +101,7 @@ async def callback(u,c):
   if paid and r['credits']<1:return await panel(c,m,t(uid,'تحتاج شراء تقرير','Purchase a report'),reply_markup=kb([('Vodafone Cash','buy')]))
   d['busy']=True
   try:
-   await panel(c,m,t(uid,'جاري إعداد التقرير…','Generating report…'))
+   await progress(c,m,uid,10,'جاري تجهيز البيانات','Preparing data')
    async with LOCK:
     with tempfile.TemporaryDirectory() as tmp:
      async def download(item,name):
@@ -96,11 +112,28 @@ async def callback(u,c):
      for k in ('roster','leaves','shifts'):
       if k in d:args.extend(['--'+k,await download(d[k],k)])
      proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
-     try: _,err=await asyncio.wait_for(proc.communicate(),120)
-     except asyncio.TimeoutError:proc.kill();await proc.communicate();raise ValueError('Timeout')
+     task=asyncio.create_task(proc.communicate())
+     try:
+      await progress(c,m,uid,30,'جاري تحليل البيانات وتجهيز Excel','Analyzing data and building Excel')
+      deadline=asyncio.get_running_loop().time()+120
+      percent=30
+      while not task.done():
+       remaining=deadline-asyncio.get_running_loop().time()
+       if remaining<=0: raise asyncio.TimeoutError
+       done,_=await asyncio.wait({task},timeout=min(2,remaining))
+       if not done:
+        percent=min(80,percent+10)
+        await progress(c,m,uid,percent,'جاري المعالجة (تقدم تقديري)','Processing (estimated progress)')
+      _,err=task.result()
+     except (asyncio.TimeoutError,asyncio.CancelledError):
+      if proc.returncode is None: proc.kill()
+      await task
+      raise
      if proc.returncode:raise ValueError('Invalid input or settings')
+     await progress(c,m,uid,90,'تم إنشاء الملف، جاري الإرسال','File created, sending report')
      with out.open('rb') as f:await m.reply_document(f,filename=out.name,caption=t(uid,'تقرير الحضور جاهز','Your attendance report is ready'))
      DB.execute('UPDATE users SET used=used+1, credits=credits-? WHERE id=?',(int(paid),uid)); event('success');DB.commit()
+   await progress(c,m,uid,100,'تم إرسال التقرير بنجاح','Report delivered successfully')
    old=d.get('_panel'); reset(d);d.pop('_panel',None);
    if old:
     try: await c.bot.delete_message(m.chat_id,old)
@@ -398,6 +431,7 @@ async def backup_stop(app):
 async def admin(u,c):
     if u.effective_user.id!=ADMIN:return
     c.user_data.pop('admin_input',None)
+    c.user_data.pop('pending_price',None)
     today=cairo_now().date().isoformat(); month=today[:7]+'%'
     pending=scalar('SELECT count(*) FROM payments WHERE status="pending"')
     n=scalar('SELECT count(*) FROM users'); success=scalar('SELECT coalesce(sum(used),0) FROM users')
@@ -414,9 +448,24 @@ async def callback(u,c):
         return await previous_callback(u,c)
     await u.callback_query.answer()
     if uid!=ADMIN:return
-    key=x[2:]; back=[('↩ لوحة الإدارة','a:home')]; d.pop('admin_input',None)
+    key=x[2:];
+    if key!='price_confirm': d.pop('pending_price',None)
+    back=[('↩ لوحة الإدارة','a:home')]; d.pop('admin_input',None)
     if key=='home':return await admin(u,c)
     if key=='settings':return await panel(c,m,'⚙️ إعدادات الخدمة',kb([('مجاني','adm:mode:free'),('مدفوع','adm:mode:paid')],[('تعديل السعر','a:price'),('التجربة المجانية','a:quota')],[('رقم المحفظة','a:wallet'),('تبديل الصيانة','a:maintenance')],back))
+    if key=='price':
+        return await panel(c,m,f'💰 تعديل سعر التقرير\nالسعر الحالي: {setting("price")} ج.م\nاختر السعر أو اكتب سعراً مخصصاً.',kb(*[[(str(v)+' ج.م',f'a:price_pick:{v}') for v in group] for group in [(10,20,30),(50,75,100)]],[('✏️ إدخال سعر مخصص','a:price_custom')],back))
+    if key=='price_custom':
+        d['admin_input']='price';return await panel(c,m,'✏️ اكتب السعر بالجنيه، مثال: 35 أو 22.50',kb(back))
+    if key.startswith('price_pick:'):
+        try: d['pending_price']=valid_price(key.split(':',1)[1])
+        except ValueError: return await admin(u,c)
+        return await panel(c,m,f'تأكيد السعر الجديد: {d["pending_price"]} ج.م؟',kb([('✅ تأكيد','a:price_confirm')],[('إلغاء','a:price')]))
+    if key=='price_confirm':
+        v=d.pop('pending_price',None)
+        if v is not None:
+            DB.execute('UPDATE settings SET v=? WHERE k="price"',(valid_price(v),));DB.commit()
+        return await admin(u,c)
     if key=='maintenance':
         DB.execute('UPDATE settings SET v=? WHERE k="maintenance"',('0' if setting('maintenance')=='1' else '1',));DB.commit();return await admin(u,c)
     if key=='backup':
@@ -445,7 +494,12 @@ async def receive(u,c):
     if u.effective_user.id!=ADMIN or not k:return await previous_receive(u,c)
     v=(m.text or '').strip();back=[('↩ لوحة الإدارة','a:home')]
     try:
-        if k in ('price','quota','wallet'):
+        if k=='price':
+            d['pending_price']=valid_price(v);d.pop('admin_input',None)
+            try: await m.delete()
+            except Exception: pass
+            return await panel(c,m,f'تأكيد السعر الجديد: {d["pending_price"]} ج.م؟',kb([('✅ تأكيد','a:price_confirm')],[('إلغاء','a:price')]))
+        if k in ('quota','wallet'):
             if k=='wallet': assert re.fullmatch(r'01\d{9}',v)
             else: assert v.isdigit() and 0<=int(v)<=100000 and (k!='price' or int(v)>0)
             DB.execute('UPDATE settings SET v=? WHERE k=?',(v,k));DB.commit()
