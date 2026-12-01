@@ -126,7 +126,7 @@ async def callback(u,c):
   pid=int(x.split(':')[1]); p=DB.execute('SELECT * FROM payments WHERE id=? AND status="pending"',(pid,)).fetchone()
   if not p:return await m.reply_text('Already handled')
   ok=x.startswith('approve'); DB.execute('UPDATE payments SET status=? WHERE id=?',('approved' if ok else 'rejected',pid));
-  if ok: DB.execute('UPDATE users SET credits=credits+1 WHERE id=?',(p['uid'],)); event('payment',float(p['price']))
+  if ok: wallet_move(p['uid'], cents(p['price']), 'deposit', pid); event('payment',float(p['price']))
   DB.commit(); await m.reply_text('Approved' if ok else 'Rejected'); await c.bot.send_message(p['uid'],t(p['uid'],'تم تأكيد الدفع. اضغط إنشاء التقرير أو ابدأ تقرير جديد.' if ok else 'تم رفض الدفع.','Payment approved. Generate your report or start a new one.' if ok else 'Payment rejected.')); return
  if d.get('busy'):return await panel(c,m,t(uid,'جاري التحليل','Processing'))
  if x=='home':reset(d);return await panel(c,m,welcome(uid),reply_markup=home(uid))
@@ -134,7 +134,7 @@ async def callback(u,c):
   d['stage']='config' if 'file' in d else '';return await config(c,m,uid,d) if 'file' in d else await panel(c,m,welcome(uid),reply_markup=home(uid))
  if x in ('pricing','account','help'):
   r=user(uid); price=setting('price'); texts={'pricing':t(uid,f'💳 الأسعار\nسعر التقرير: {price} جنيه\nالوضع الحالي: '+('مجاني' if setting('mode')=='free' else 'مدفوع'),f'💳 Pricing\nReport: {price} EGP\nMode: '+setting('mode')),'account':welcome(uid)+t(uid,f'\nالتقارير المنجزة: {r["used"]}',f'\nCompleted reports: {r["used"]}'),'help':t(uid,'ℹ️ ارفع ملف Excel أو CSV يحتوي على ID و Timestamp. راجع الإعدادات ثم اضغط إنشاء التقرير.','ℹ️ Upload Excel or CSV with ID and Timestamp. Review settings and generate.')}
-  return await panel(c,m,texts[x],reply_markup=kb([(t(uid,'شراء تقرير','Buy report'),'buy')],[(t(uid,'رجوع','Back'),'home')]) if x=='pricing' else kb([(t(uid,'رجوع','Back'),'home')]))
+  return await panel(c,m,texts[x],reply_markup=kb([(t(uid,'شحن الرصيد','Top up'),'buy')],[(t(uid,'رجوع','Back'),'home')]) if x=='pricing' else kb([(t(uid,'رجوع','Back'),'home')]))
  if x=='language':return await panel(c,m,'Language / اللغة',reply_markup=kb([('العربية','lang:ar'),('English','lang:en')]))
  if x.startswith('lang:'):
   DB.execute('UPDATE users SET lang=? WHERE id=?',(x[5:],uid));DB.commit();return await panel(c,m,welcome(uid),reply_markup=home(uid))
@@ -143,7 +143,7 @@ async def callback(u,c):
  if x=='cancel':reset(d);return await panel(c,m,welcome(uid),reply_markup=home(uid))
  if x=='buy':
   if not setting('wallet') or not ADMIN:return await panel(c,m,t(uid,'الدفع غير متاح حالياً.','Payment unavailable.'))
-  d['stage']='payment';d['price']=setting('price');return await panel(c,m,t(uid,f'حوّل {d["price"]} جنيه إلى {setting("wallet")} وأرسل صورة التحويل.',f'Transfer {d["price"]} EGP to {setting("wallet")} and send a screenshot.'))
+  d['stage']='payment';d['price']=d.pop('topup_amount',setting('price'));return await panel(c,m,t(uid,f'حوّل {d["price"]} جنيه إلى {setting("wallet")} وأرسل صورة التحويل.',f'Transfer {d["price"]} EGP to {setting("wallet")} and send a screenshot.'))
  if 'file' not in d:return await panel(c,m,t(uid,'ابدأ تقرير جديد أولاً','Start a new report first'),reply_markup=home(uid))
  if x.startswith('aux:'):d['stage']=x;return await panel(c,m,t(uid,'ارفع الملف الاختياري بالأعمدة التالية: ','Upload optional file with columns: ')+{'roster':'ID, Name, Department','leaves':'ID, Date, Type (leave/late/early), Minutes','shifts':'ID, Date, Start, End'}[x[4:]])
  if x.startswith('edit:'):
@@ -154,7 +154,8 @@ async def callback(u,c):
   _,k,v=x.split(':');d['settings'][k]=v;d['stage']='config';return await config(c,m,uid,d)
  if x=='run':
   r=user(uid); paid=setting('mode')=='paid' and r['used']>=int(setting('quota'))
-  if paid and r['credits']<1:return await panel(c,m,t(uid,'تحتاج شراء تقرير','Purchase a report'),reply_markup=kb([('Vodafone Cash','buy')]))
+  charge=cents(setting('price')) if paid else 0
+  if paid and r['wallet_balance']<charge:return await panel(c,m,t(uid,'تحتاج شحن الرصيد','Top up your wallet'),reply_markup=kb([('Vodafone Cash','buy')]))
   d['busy']=True
   try:
    await progress(c,m,uid,10,'جاري تجهيز البيانات','Preparing data')
@@ -188,7 +189,9 @@ async def callback(u,c):
      if proc.returncode:raise ValueError('Invalid input or settings')
      await progress(c,m,uid,90,'تم إنشاء الملف، جاري الإرسال','File created, sending report')
      with out.open('rb') as f:await m.reply_document(f,filename=out.name,caption=t(uid,'تقرير الحضور جاهز','Your attendance report is ready'))
-     DB.execute('UPDATE users SET used=used+1, credits=credits-? WHERE id=?',(int(paid),uid)); event('success');DB.commit()
+     DB.execute('UPDATE users SET used=used+1 WHERE id=?',(uid,));
+     if paid: wallet_move(uid,-charge,'report')
+     event('success');DB.commit()
    await progress(c,m,uid,100,'تم إرسال التقرير بنجاح','Report delivered successfully')
    old=d.get('_panel'); reset(d);d.pop('_panel',None);
    if old:
@@ -543,7 +546,7 @@ async def callback(u,c):
             except Exception: pass
             await asyncio.sleep(.06)
         return await panel(c,m,f'تم الإرسال إلى {ok} عميل',kb(back))
-    prompts={'price':'اكتب السعر بالجنيه','quota':'اكتب عدد التقارير المجانية','wallet':'اكتب رقم المحفظة','users':'اكتب Telegram ID للعميل','credit':'اكتب ID العميل ثم عدد التقارير، مثال: 123456 2','broadcast':'اكتب نص الإعلان'}
+    prompts={'price':'اكتب السعر بالجنيه','quota':'اكتب عدد التقارير المجانية','wallet':'اكتب رقم المحفظة','users':'اكتب Telegram ID للعميل','credit':'اكتب ID العميل ثم مبلغ الرصيد بالجنيه، مثال: 123456 50','broadcast':'اكتب نص الإعلان'}
     if key in prompts:
         d['admin_input']=key;return await panel(c,m,(f'القيمة الحالية: {setting(key)}\n\n' if key in ('quota','wallet','price') else '')+prompts[key],kb(back))
 async def receive(u,c):
@@ -561,9 +564,9 @@ async def receive(u,c):
             else: assert v.isdigit() and 0<=int(v)<=100000 and (k!='price' or int(v)>0)
             DB.execute('UPDATE settings SET v=? WHERE k=?',(v,k));DB.commit()
         elif k=='users':
-            r=DB.execute('SELECT * FROM users WHERE id=?',(int(v),)).fetchone();return await panel(c,m,f'العميل: {r["id"]}\nالتقارير: {r["used"]}\nالرصيد: {r["credits"]}' if r else 'العميل غير موجود',kb(back))
+            r=DB.execute('SELECT * FROM users WHERE id=?',(int(v),)).fetchone();return await panel(c,m,f'العميل: {r["id"]}\nالتقارير: {r["used"]}\nالرصيد: {money(r["wallet_balance"])} ج.م' if r else 'العميل غير موجود',kb(back))
         elif k=='credit':
-            uid,n=map(int,v.split());assert 0<n<=10000;cur=DB.execute('UPDATE users SET credits=credits+? WHERE id=?',(n,uid));assert cur.rowcount;DB.commit()
+            uid,amount=v.split();uid=int(uid);assert DB.execute('SELECT 1 FROM users WHERE id=?',(uid,)).fetchone();wallet_move(uid,cents(valid_price(amount)),'admin_credit');DB.commit()
         elif k=='broadcast':
             assert 0<len(v)<=3500;d['broadcast_text']=v;d.pop('admin_input',None);return await panel(c,m,'تأكيد إرسال الإعلان؟\n\n'+v,kb([('تأكيد الإرسال','a:confirm_broadcast')],back))
     except (ValueError,AssertionError):return await panel(c,m,'قيمة غير صحيحة، حاول مرة أخرى.',kb(back))
@@ -640,7 +643,7 @@ _cloud_changed=False
 def cloud_trace(sql):
     global _cloud_changed
     q=sql.strip().upper()
-    if q.startswith(('UPDATE USERS','UPDATE SETTINGS','UPDATE PAYMENTS','INSERT INTO PAYMENTS','INSERT INTO EVENTS','INSERT OR REPLACE INTO PREFERENCES')): _cloud_changed=True
+    if q.startswith(('UPDATE USERS','UPDATE SETTINGS','UPDATE PAYMENTS','INSERT INTO PAYMENTS','INSERT INTO EVENTS','INSERT INTO TRANSACTIONS','INSERT OR REPLACE INTO PREFERENCES')): _cloud_changed=True
     if q=='COMMIT' and _cloud_changed:
         _cloud_changed=False; cloud_dirty.set()
 DB.set_trace_callback(cloud_trace)
@@ -659,14 +662,18 @@ def cloud_snapshot(force=False):
             conn.execute("DELETE FROM settings WHERE k='cloud_base_version'"); conn.commit()
             digest=hashlib.sha256('\n'.join(conn.iterdump()).encode()).hexdigest()
             tables={}
-            for name in ('users','settings','payments','preferences','events'):
+            for name in ('users','settings','payments','preferences','events','transactions'):
                 cur=conn.execute('SELECT * FROM '+name)
                 headers=[c[0] for c in cur.description]
                 rows=[list(r) for r in cur.fetchall()]
                 if name=='users':
                     for r in rows: r[0]=str(r[0])
-                if name in ('payments','preferences'):
+                if name in ('payments','preferences','transactions'):
                     for r in rows: r[headers.index('uid')]=str(r[headers.index('uid')])
+                for i,h in enumerate(headers):
+                    if h in ('wallet_balance','total_deposits','total_spent','amount_cents','balance_cents'):
+                        headers[i]=h.replace('_cents','')+'_egp'
+                        for r in rows: r[i]=r[i]/100
                 tables[name]={'headers':headers,'rows':rows}
         if digest==cloud_last_digest and not force: return True
         data=base64.b64encode(path.read_bytes()).decode('ascii'); checksum=hashlib.sha256(data.encode()).hexdigest()
@@ -723,5 +730,76 @@ async def callback(u,c):
         cloud_dirty.set()
         return await panel(c,u.effective_message,'تم طلب المزامنة في الخلفية.\n'+cloud_status,kb([('تحديث الحالة','a:cloud')],[('↩ رجوع','a:home')]))
     return await old_callback_cloud(u,c)
+
+
+# V12 wallet amounts are stored as integer piastres, never floats.
+def cents(value):
+    return int(Decimal(str(value))*100)
+def money(value):
+    return f'{Decimal(value)/100:.2f}'
+def wallet_move(uid, amount, kind, payment_id=None):
+    r=DB.execute('SELECT wallet_balance FROM users WHERE id=?',(uid,)).fetchone()
+    if not r or r[0]+amount<0: raise ValueError('Insufficient wallet balance')
+    DB.execute('UPDATE users SET wallet_balance=wallet_balance+?,total_deposits=total_deposits+?,total_spent=total_spent+? WHERE id=?',(amount,amount if kind=='deposit' else 0,-amount if kind=='report' else 0,uid))
+    DB.execute('INSERT INTO transactions(uid,kind,amount_cents,balance_cents,payment_id,created_at) VALUES (?,?,?,?,?,?)',(uid,kind,amount,r[0]+amount,payment_id,cairo_now().isoformat()))
+
+def migrate_wallet():
+    with DB:
+        cols={r[1] for r in DB.execute('PRAGMA table_info(users)')}
+        for name,typ in [('wallet_balance','INTEGER NOT NULL DEFAULT 0'),('total_deposits','INTEGER NOT NULL DEFAULT 0'),('total_spent','INTEGER NOT NULL DEFAULT 0'),('first_name','TEXT'),('username','TEXT'),('created_at','TEXT'),('last_active','TEXT')]:
+            if name not in cols: DB.execute('ALTER TABLE users ADD COLUMN '+name+' '+typ)
+        DB.execute('CREATE TABLE IF NOT EXISTS transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,kind TEXT NOT NULL,amount_cents INTEGER NOT NULL,balance_cents INTEGER NOT NULL,payment_id INTEGER UNIQUE,created_at TEXT NOT NULL)')
+        if not DB.execute("SELECT 1 FROM settings WHERE k='wallet_migrated_v12'").fetchone():
+            for r in DB.execute('SELECT id,credits FROM users').fetchall():
+                if r['credits']>0: wallet_move(r['id'],r['credits']*cents(setting('price')),'legacy_credit')
+            DB.execute('UPDATE users SET credits=0')
+            DB.execute("INSERT INTO settings VALUES ('wallet_migrated_v12','1')")
+migrate_wallet()
+
+def track(u):
+    a=u.effective_user
+    if not a:return
+    user(a.id)
+    now=cairo_now().isoformat()
+    DB.execute('UPDATE users SET first_name=?,username=?,created_at=coalesce(created_at,?),last_active=? WHERE id=?',(a.first_name,a.username,now,now,a.id));DB.commit()
+
+def welcome(uid):
+    r=user(uid); p=cents(setting('price')); n=r['wallet_balance']//p
+    return t(uid,f'📊 Attendance Pro\n━━━━━━━━━━━━━━\nالرصيد: {money(r["wallet_balance"])} ج.م\nالتقارير المدفوعة المتاحة: {n}\n'+('الاستخدام مجاني حالياً' if setting('mode')=='free' else ''),f'📊 Attendance Pro\n━━━━━━━━━━━━━━\nBalance: {money(r["wallet_balance"])} EGP\nAvailable paid reports: {n}\n'+('Currently free' if setting('mode')=='free' else ''))
+
+def account_text(uid):
+    r=user(uid);p=cents(setting('price'));n=r['wallet_balance']//p;free=max(0,int(setting('quota'))-r['used'])
+    vals=[( 'الرصيد المتاح','Available balance',money(r['wallet_balance'])),('إجمالي الشحن منذ الترقية','Deposits since upgrade',money(r['total_deposits'])),('إجمالي الخصم منذ الترقية','Spent since upgrade',money(r['total_spent'])),('سعر التقرير الحالي','Current report price',money(p)),('التقارير المدفوعة المتاحة','Available paid reports',n),('التقارير المجانية المتبقية','Free quota remaining',free),('إجمالي التقارير الناجحة','Completed reports',r['used'])]
+    return t(uid,'👤 حسابي','👤 My account')+'\n━━━━━━━━━━━━━━\n'+ '\n'.join(t(uid,a,b)+': '+str(v)+(t(uid,' ج.م',' EGP') if i<4 else '') for i,(a,b,v) in enumerate(vals))+'\n'+t(uid,'النظام: '+('مجاني' if setting('mode')=='free' else 'مدفوع'),'Mode: '+setting('mode'))
+
+wallet_callback=callback
+wallet_receive=receive
+wallet_start=start
+async def start(u,c):
+    track(u);return await wallet_start(u,c)
+async def callback(u,c):
+    track(u);q=u.callback_query;uid=q.from_user.id;d=c.user_data;m=q.message;x=q.data
+    if d.get('busy'):return await wallet_callback(u,c)
+    if x=='account':
+        d['stage']='config' if 'file' in d else '';await q.answer();return await panel(c,m,account_text(uid),kb([(t(uid,'💳 شحن الرصيد','💳 Top up'),'buy')],[(t(uid,'📜 سجل المعاملات','📜 Transactions'),'wallet_history')],[(t(uid,'رجوع','Back'),'home')]))
+    if x=='wallet_history':
+        await q.answer();rows=DB.execute('SELECT * FROM transactions WHERE uid=? ORDER BY id DESC LIMIT 15',(uid,)).fetchall()
+        labels={'deposit':('شحن','Deposit'),'report':('تقرير','Report'),'admin_credit':('رصيد إداري','Admin credit'),'legacy_credit':('رصيد سابق','Legacy credit')}
+        return await panel(c,m,t(uid,'آخر المعاملات','Recent transactions')+'\n'+('\n'.join(f'{r["created_at"][:10]} | {t(uid,*labels[r["kind"]])} | {money(r["amount_cents"])}' for r in rows) or '—'),kb([(t(uid,'رجوع','Back'),'account')]))
+    if x=='buy':
+        await q.answer();d['stage']='topup_amount';return await panel(c,m,t(uid,'اختر مبلغ الشحن أو اكتب مبلغاً بالجنيه','Choose or enter top-up amount in EGP'),kb(*[[(str(v),'topup:'+str(v)) for v in group] for group in [(25,50,100),(150,200,500)]],[(t(uid,'رجوع','Back'),'account')]))
+    if x.startswith('topup:'):
+        await q.answer();return await topup(c,m,uid,d,x.split(':')[1])
+    return await wallet_callback(u,c)
+async def topup(c,m,uid,d,value):
+    if not setting('wallet') or not ADMIN:return await panel(c,m,t(uid,'الدفع غير متاح','Payment unavailable'),kb([(t(uid,'رجوع','Back'),'account')]))
+    try: d['price']=valid_price(value)
+    except ValueError:return await panel(c,m,t(uid,'اكتب مبلغاً صحيحاً','Enter a valid amount'),kb([(t(uid,'رجوع','Back'),'account')]))
+    d['stage']='payment';return await panel(c,m,t(uid,f'حوّل {d["price"]} جنيه إلى {setting("wallet")} وأرسل صورة التحويل.',f'Transfer {d["price"]} EGP to {setting("wallet")} and send a screenshot.'),kb([(t(uid,'إلغاء','Cancel'),'account')]))
+async def receive(u,c):
+    track(u);d=c.user_data
+    if d.get('stage')=='topup_amount' and u.effective_message.text and not d.get('busy'):
+        return await topup(c,u.effective_message,u.effective_user.id,d,u.effective_message.text)
+    return await wallet_receive(u,c)
 
 if __name__=='__main__':main()
