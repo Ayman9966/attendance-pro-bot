@@ -32,7 +32,7 @@ async def panel(c,m,text,reply_markup=None):
 def reset(d):
  old=d.get('_panel');d.clear()
  if old:d['_panel']=old
-def defaults(): return dict(start='08:00',end='17:00',weekend='Sunday',basis='30',late='15',early='15',ot='30',rest_ot='all',from_date='',to_date='',holidays='',break_min='0')
+def defaults(): return dict(start='08:00',end='17:00',weekend='Sunday',basis='30',late='15',early='15',ot='30',rest_ot='all',grace='full',from_date='',to_date='',holidays='',break_min='0')
 async def start(u,c):
  uid=u.effective_user.id; user(uid)
  if c.user_data.get('busy'): return await u.effective_message.reply_text('Processing…')
@@ -196,14 +196,15 @@ def config_text(uid,d):
     basis={'30':('30 يوم ثابت','Fixed 30 days'),'actual':('أيام الشهر الفعلية','Actual calendar days'),'working':('أيام العمل فقط','Working days only')}[s['basis']][0 if ar else 1]
     rest={'all':('كامل ساعات العمل','All worked hours'),'excess':('الساعات الزائدة عن الوردية','Hours beyond normal shift'),'none':('لا يُحتسب إضافي','No overtime'),'separate':('عرض منفصل','Separate reporting')}[s['rest_ot']][0 if ar else 1]
     filename=d.get('filename','')
+    grace_note = ('\nطريقة الحساب: الزائد عن السماح فقط' if ar else '\nCalculation: excess only') if s.get('grace')=='excess' else ''
     if ar:
-        return f"📋 مراجعة إعدادات التقرير\nتأكد من صحة الإعدادات قبل إنشاء التقرير.\n━━━━━━━━━━━━━━\n📁 بيانات التقرير\nالملف: {filename}\nمن: {dt(s['from_date'])}\nإلى: {dt(s['to_date'])}\n\n🕒 نظام العمل\nبداية العمل: {clock(s['start'])}\nنهاية العمل: {clock(s['end'])}\nالاستراحة: {s['break_min']} دقيقة\nالراحة الأسبوعية: {off}\nأساس حساب الشهر: {basis}\n\n⚙️ قواعد الحضور والانصراف\nسماح التأخير: {s['late']} دقيقة\nسماح الانصراف المبكر: {s['early']} دقيقة\nالحد الأدنى للإضافي: {s['ot']} دقيقة\nإضافي أيام الراحة: {rest}"
-    return f"📋 Review report settings\nCheck your settings before generating the report.\n━━━━━━━━━━━━━━\n📁 Report details\nFile: {filename}\nFrom: {dt(s['from_date'])}\nTo: {dt(s['to_date'])}\n\n🕒 Work schedule\nStart: {clock(s['start'])}\nEnd: {clock(s['end'])}\nBreak: {s['break_min']} min\nWeekly off: {off}\nMonth basis: {basis}\n\n⚙️ Attendance rules\nLate allowance: {s['late']} min\nEarly departure allowance: {s['early']} min\nMinimum overtime: {s['ot']} min\nRest-day overtime: {rest}"
+        return f"📋 مراجعة إعدادات التقرير\nتأكد من صحة الإعدادات قبل إنشاء التقرير.\n━━━━━━━━━━━━━━\n📁 بيانات التقرير\nالملف: {filename}\nمن: {dt(s['from_date'])}\nإلى: {dt(s['to_date'])}\n\n🕒 نظام العمل\nبداية العمل: {clock(s['start'])}\nنهاية العمل: {clock(s['end'])}\nالاستراحة: {s['break_min']} دقيقة\nالراحة الأسبوعية: {off}\nأساس حساب الشهر: {basis}\n\n⚙️ قواعد الحضور والانصراف\nسماح التأخير: {s['late']} دقيقة\nسماح الانصراف المبكر: {s['early']} دقيقة\nالحد الأدنى للإضافي: {s['ot']} دقيقة\nإضافي أيام الراحة: {rest}{grace_note}"
+    return f"📋 Review report settings\nCheck your settings before generating the report.\n━━━━━━━━━━━━━━\n📁 Report details\nFile: {filename}\nFrom: {dt(s['from_date'])}\nTo: {dt(s['to_date'])}\n\n🕒 Work schedule\nStart: {clock(s['start'])}\nEnd: {clock(s['end'])}\nBreak: {s['break_min']} min\nWeekly off: {off}\nMonth basis: {basis}\n\n⚙️ Attendance rules\nLate allowance: {s['late']} min\nEarly departure allowance: {s['early']} min\nMinimum overtime: {s['ot']} min\nRest-day overtime: {rest}{grace_note}"
 async def config(c,msg,uid,d):
     d['stage']='config'
     await panel(c,msg,config_text(uid,d),kb([(tr(uid,'✅ تأكيد وإنشاء التقرير','✅ Confirm and generate'),'run')],[(tr(uid,'✏️ تعديل الإعدادات','✏️ Edit settings'),'options'),(tr(uid,'📎 ملفات إضافية','📎 Optional files'),'extras')],[(tr(uid,'🏠 القائمة الرئيسية','🏠 Home'),'home')]))
 async def options(c,m,uid,d):
-    await panel(c,m,tr(uid,'⚙️ اختار الإعداد المطلوب','⚙️ Choose a setting'),kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],backrow(uid)))
+    await panel(c,m,tr(uid,'⚙️ اختار الإعداد المطلوب','⚙️ Choose a setting'),kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],[(tr(uid,'إعدادات متقدمة','Advanced settings'),'advanced')],backrow(uid)))
 SPECS={'file':(['ID','Timestamp'],['1001','2026-11-01 08:00:00']), 'roster':(['ID','Name','Department'],['1001','Ahmed','HR']), 'leaves':(['ID','From','To','Type','Minutes'],['1001','2026-11-01','2026-11-01','leave',0]), 'shifts':(['ID','Date','Start','End'],['1001','2026-11-01','08:00','17:00']), 'holidays':(['Date'],['2026-11-01'])}
 def template(kind):
     cols,example=SPECS[kind]; buf=io.BytesIO(); w=xlsxwriter.Workbook(buf,{'in_memory':True}); s=w.add_worksheet('Data'); h=w.add_format({'bold':True,'bg_color':'#17365D','font_color':'white'}); s.write_row(0,0,cols,h); s.set_column(0,len(cols)-1,24); s.freeze_panes(1,0); s.autofilter(0,0,500,len(cols)-1)
@@ -273,6 +274,10 @@ async def callback(u,c):
             except Exception: pass
         return await upload_screen(c,m,uid,d,k)
     if x=='admin': await q.answer(); return await admin(u,c)
+    if x=='advanced':
+        await q.answer(); return await panel(c,m,tr(uid,'طريقة حساب الدقائق بعد بلوغ حد السماح','Calculation when threshold is reached'),kb([(tr(uid,'كامل المدة','Full duration'),'grace:full')],[(tr(uid,'الزائد عن السماح فقط','Excess only'),'grace:excess')],[(tr(uid,'رجوع','Back'),'options')]))
+    if x in ('grace:full','grace:excess'):
+        await q.answer(); d['settings']['grace']=x.split(':')[1]; return await config(c,m,uid,d)
     if x=='options': await q.answer(); return await options(c,m,uid,d)
     if x=='extras': await q.answer(); return await extras(c,m,uid,d)
     if x.startswith('aux:'): await q.answer(); return await upload_screen(c,m,uid,d,x[4:])
@@ -321,7 +326,9 @@ async def receive(u,c):
             if k=='file':
                 a,b=min(df.Timestamp),max(df.Timestamp); a,b=date.fromisoformat(a[:10]),date.fromisoformat(b[:10]);
                 if (b-a).days>366: raise ValueError('Maximum period: 367 days')
-                d['detected']=(a,b); d['settings'].update(from_date=a.isoformat(),to_date=b.isoformat()); d['filename']=m.document.file_name; d['count']=df.ID.nunique()
+                d['detected']=(a,b);
+                if (a.year,a.month)==(b.year,b.month): a=a.replace(day=1); b=b.replace(day=calendar.monthrange(b.year,b.month)[1])
+                d['settings'].update(from_date=a.isoformat(),to_date=b.isoformat()); d['filename']=m.document.file_name; d['count']=df.ID.nunique()
             if k=='holidays': d['settings']['holidays']=','.join(sorted(set(df.Date)))
             d[k]=df.to_csv(index=False).encode('utf-8-sig')
         except Exception as e:
