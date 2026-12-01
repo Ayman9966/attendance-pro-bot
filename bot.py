@@ -184,10 +184,24 @@ def saved(uid):
     return s
 
 def config_text(uid,d):
-    s=d['settings']; return tr(uid,'📋 راجع التقرير','📋 Review report')+'\n\n'+tr(uid,'الملف: ','File: ')+d.get('filename','')+'\n'+tr(uid,'الفترة: ','Period: ')+ (s['from_date']+' → '+s['to_date'] if s['from_date'] else tr(uid,'تلقائي','Auto'))+'\n'+tr(uid,'العمل: ','Shift: ')+s['start']+' – '+s['end']+'\n'+tr(uid,'الراحة: ','Weekly off: ')+(s['weekend'] or '—')+'\n'+tr(uid,'تأخير / مبكر / إضافي (د): ','Late / early / OT (min): ')+ ' / '.join(s[k] for k in ('late','early','ot'))+'\n'+tr(uid,'أساس الشهر: ','Month basis: ')+s['basis']+'\n'+tr(uid,'استراحة (د): ','Break (min): ')+s['break_min']+'\n'+tr(uid,'إضافي الراحة: ','Rest OT: ')+s['rest_ot']
+    s=d['settings']
+    ar=user(uid)['lang']=='ar'
+    def dt(v):
+        return date.fromisoformat(v).strftime('%d/%m/%Y') if v else ('تلقائي' if ar else 'Auto')
+    def clock(v):
+        h,m=map(int,v.split(':'))
+        return f'{h%12 or 12:02d}:{m:02d} '+(('صباحاً' if h<12 else 'مساءً') if ar else ('AM' if h<12 else 'PM'))
+    days=dict(zip(calendar.day_name,['الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت','الأحد']))
+    off=', '.join(days.get(x,x) if ar else x for x in s['weekend'].split(',') if x) or ('بدون راحة أسبوعية' if ar else 'No weekly days off')
+    basis={'30':('30 يوم ثابت','Fixed 30 days'),'actual':('أيام الشهر الفعلية','Actual calendar days'),'working':('أيام العمل فقط','Working days only')}[s['basis']][0 if ar else 1]
+    rest={'all':('كامل ساعات العمل','All worked hours'),'excess':('الساعات الزائدة عن الوردية','Hours beyond normal shift'),'none':('لا يُحتسب إضافي','No overtime'),'separate':('عرض منفصل','Separate reporting')}[s['rest_ot']][0 if ar else 1]
+    filename=d.get('filename','')
+    if ar:
+        return f"📋 مراجعة إعدادات التقرير\nتأكد من صحة الإعدادات قبل إنشاء التقرير.\n━━━━━━━━━━━━━━\n📁 بيانات التقرير\nالملف: {filename}\nمن: {dt(s['from_date'])}\nإلى: {dt(s['to_date'])}\n\n🕒 نظام العمل\nبداية العمل: {clock(s['start'])}\nنهاية العمل: {clock(s['end'])}\nالاستراحة: {s['break_min']} دقيقة\nالراحة الأسبوعية: {off}\nأساس حساب الشهر: {basis}\n\n⚙️ قواعد الحضور والانصراف\nسماح التأخير: {s['late']} دقيقة\nسماح الانصراف المبكر: {s['early']} دقيقة\nالحد الأدنى للإضافي: {s['ot']} دقيقة\nإضافي أيام الراحة: {rest}"
+    return f"📋 Review report settings\nCheck your settings before generating the report.\n━━━━━━━━━━━━━━\n📁 Report details\nFile: {filename}\nFrom: {dt(s['from_date'])}\nTo: {dt(s['to_date'])}\n\n🕒 Work schedule\nStart: {clock(s['start'])}\nEnd: {clock(s['end'])}\nBreak: {s['break_min']} min\nWeekly off: {off}\nMonth basis: {basis}\n\n⚙️ Attendance rules\nLate allowance: {s['late']} min\nEarly departure allowance: {s['early']} min\nMinimum overtime: {s['ot']} min\nRest-day overtime: {rest}"
 async def config(c,msg,uid,d):
     d['stage']='config'
-    await panel(c,msg,config_text(uid,d),kb([(tr(uid,'✅ إنشاء التقرير','✅ Generate report'),'run')],[(tr(uid,'⚙️ تعديل الإعدادات','⚙️ Settings'),'options'),(tr(uid,'📎 ملفات إضافية','📎 Optional files'),'extras')],[(tr(uid,'🏠 الرئيسية','🏠 Home'),'home')]))
+    await panel(c,msg,config_text(uid,d),kb([(tr(uid,'✅ تأكيد وإنشاء التقرير','✅ Confirm and generate'),'run')],[(tr(uid,'✏️ تعديل الإعدادات','✏️ Edit settings'),'options'),(tr(uid,'📎 ملفات إضافية','📎 Optional files'),'extras')],[(tr(uid,'🏠 القائمة الرئيسية','🏠 Home'),'home')]))
 async def options(c,m,uid,d):
     await panel(c,m,tr(uid,'⚙️ اختار الإعداد المطلوب','⚙️ Choose a setting'),kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],backrow(uid)))
 SPECS={'file':(['ID','Timestamp'],['1001','2026-11-01 08:00:00']), 'roster':(['ID','Name','Department'],['1001','Ahmed','HR']), 'leaves':(['ID','From','To','Type','Minutes'],['1001','2026-11-01','2026-11-01','leave',0]), 'shifts':(['ID','Date','Start','End'],['1001','2026-11-01','08:00','17:00']), 'holidays':(['Date'],['2026-11-01'])}
