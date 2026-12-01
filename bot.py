@@ -658,12 +658,24 @@ def cloud_snapshot(force=False):
         with sqlite3.connect(path) as conn:
             conn.execute("DELETE FROM settings WHERE k='cloud_base_version'"); conn.commit()
             digest=hashlib.sha256('\n'.join(conn.iterdump()).encode()).hexdigest()
+            tables={}
+            for name in ('users','settings','payments','preferences','events'):
+                cur=conn.execute('SELECT * FROM '+name)
+                headers=[c[0] for c in cur.description]
+                rows=[list(r) for r in cur.fetchall()]
+                if name=='users':
+                    for r in rows: r[0]=str(r[0])
+                if name in ('payments','preferences'):
+                    for r in rows: r[headers.index('uid')]=str(r[headers.index('uid')])
+                tables[name]={'headers':headers,'rows':rows}
         if digest==cloud_last_digest and not force: return True
         data=base64.b64encode(path.read_bytes()).decode('ascii'); checksum=hashlib.sha256(data.encode()).hexdigest()
-        result=cloud_api('backup',data=data,hash=checksum,expected_version=cloud_version)
+        result=cloud_api('backup',data=data,hash=checksum,expected_version=cloud_version,tables=tables)
         cloud_version=result['version']; cloud_hash=checksum
         with sqlite3.connect(DB_PATH,timeout=15) as conn:
             conn.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('cloud_base_version',cloud_version)); conn.commit()
+        if not result.get('views_ok',False):
+            cloud_status='تم النسخ - تعذر تحديث الجداول'; return False
         cloud_last_digest=digest; cloud_status='آخر مزامنة: '+cairo_now().strftime('%d/%m/%Y %H:%M')
         return True
 
