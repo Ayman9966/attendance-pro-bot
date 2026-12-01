@@ -452,11 +452,11 @@ async def callback(u,c):
     if key!='price_confirm': d.pop('pending_price',None)
     back=[('↩ لوحة الإدارة','a:home')]; d.pop('admin_input',None)
     if key=='home':return await admin(u,c)
-    if key=='settings':return await panel(c,m,'⚙️ إعدادات الخدمة',kb([('مجاني','adm:mode:free'),('مدفوع','adm:mode:paid')],[('تعديل السعر','a:price'),('التجربة المجانية','a:quota')],[('رقم المحفظة','a:wallet'),('تبديل الصيانة','a:maintenance')],back))
+    if key=='settings':return await panel(c,m,f'⚙️ إعدادات الخدمة\n━━━━━━━━━━━━━━\nالنظام: {setting("mode")}\nالسعر: {setting("price")} ج.م\nالتجربة المجانية: {setting("quota")}\nالمحفظة: {setting("wallet") or "غير محددة"}\nالصيانة: {"مفعلة" if setting("maintenance")=="1" else "متوقفة"}',kb([(selected_label('مجاني',setting('mode')=='free'),'adm:mode:free'),(selected_label('مدفوع',setting('mode')=='paid'),'adm:mode:paid')],[('تعديل السعر','a:price'),('التجربة المجانية','a:quota')],[('رقم المحفظة','a:wallet'),('تبديل الصيانة','a:maintenance')],back))
     if key=='price':
-        return await panel(c,m,f'💰 تعديل سعر التقرير\nالسعر الحالي: {setting("price")} ج.م\nاختر السعر أو اكتب سعراً مخصصاً.',kb(*[[(str(v)+' ج.م',f'a:price_pick:{v}') for v in group] for group in [(10,20,30),(50,75,100)]],[('✏️ إدخال سعر مخصص','a:price_custom')],back))
+        return await panel(c,m,f'💰 تعديل سعر التقرير\nالسعر الحالي: {setting("price")} ج.م\nاختر السعر أو اكتب سعراً مخصصاً.',kb(*[[(selected_label(str(v)+' ج.م',float(setting('price'))==v),f'a:price_pick:{v}') for v in group] for group in [(10,20,30),(50,75,100)]],[('✏️ إدخال سعر مخصص','a:price_custom')],back))
     if key=='price_custom':
-        d['admin_input']='price';return await panel(c,m,'✏️ اكتب السعر بالجنيه، مثال: 35 أو 22.50',kb(back))
+        d['admin_input']='price';return await panel(c,m,f'✏️ السعر الحالي: {setting("price")} ج.م\nاكتب السعر الجديد، مثال: 35 أو 22.50',kb(back))
     if key.startswith('price_pick:'):
         try: d['pending_price']=valid_price(key.split(':',1)[1])
         except ValueError: return await admin(u,c)
@@ -488,7 +488,8 @@ async def callback(u,c):
             await asyncio.sleep(.06)
         return await panel(c,m,f'تم الإرسال إلى {ok} عميل',kb(back))
     prompts={'price':'اكتب السعر بالجنيه','quota':'اكتب عدد التقارير المجانية','wallet':'اكتب رقم المحفظة','users':'اكتب Telegram ID للعميل','credit':'اكتب ID العميل ثم عدد التقارير، مثال: 123456 2','broadcast':'اكتب نص الإعلان'}
-    if key in prompts:d['admin_input']=key;return await panel(c,m,prompts[key],kb(back))
+    if key in prompts:
+        d['admin_input']=key;return await panel(c,m,(f'القيمة الحالية: {setting(key)}\n\n' if key in ('quota','wallet','price') else '')+prompts[key],kb(back))
 async def receive(u,c):
     d=c.user_data;m=u.effective_message;k=d.get('admin_input')
     if u.effective_user.id!=ADMIN or not k:return await previous_receive(u,c)
@@ -514,4 +515,63 @@ async def receive(u,c):
     try: await m.delete()
     except Exception: pass
     return await admin(u,c)
+
+# V9: current values and draft weekly selection.
+DAY_AR = dict(zip(calendar.day_name, ['الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت','الأحد']))
+CHOICES = {
+ 'basis': [('30','30 يوم ثابت','Fixed 30 days'),('actual','أيام الشهر الفعلية','Actual calendar days'),('working','أيام العمل فقط','Working days only')],
+ 'rest_ot': [('all','كامل ساعات العمل','All worked hours'),('excess','الزائد عن الوردية','Beyond shift'),('none','بدون إضافي','No overtime'),('separate','عرض منفصل','Separate reporting')],
+ 'grace': [('full','كامل المدة','Full duration'),('excess','الزائد عن السماح','Excess only')]
+}
+MIN_LABELS={'late':('سماح التأخير','Late allowance'),'early':('سماح الانصراف المبكر','Early allowance'),'ot':('الحد الأدنى للإضافي','Minimum overtime'),'break_min':('مدة الاستراحة','Break duration')}
+def selected_label(label, active): return ('✓ ' if active else '')+label
+def off_text(uid, values):
+    return ', '.join(tr(uid,DAY_AR[k],k) for k in calendar.day_name if k in values) or tr(uid,'بدون راحة أسبوعية','No weekly days off')
+def current_value(uid,s,k):
+    if k in CHOICES:
+        return next((tr(uid,ar,en) for v,ar,en in CHOICES[k] if v==s.get(k)),str(s.get(k,'')))
+    if k in MIN_LABELS: return str(s[k])+tr(uid,' دقيقة',' min')
+    if k=='shift': return s['start']+' – '+s['end']
+    if k=='period': return ' – '.join(date.fromisoformat(s[x]).strftime('%d/%m/%Y') if s.get(x) else tr(uid,'تلقائي','Auto') for x in ('from_date','to_date'))
+    return ''
+def edit_text(uid,title,value,prompt):
+    return title+'\n━━━━━━━━━━━━━━\n'+tr(uid,'الإعداد الحالي: ','Current setting: ')+value+'\n\n'+prompt
+async def options(c,m,uid,d):
+    d['stage']='config'; d.pop('week_draft',None)
+    s=d['settings']; text=tr(uid,'⚙️ تعديل إعدادات التقرير','⚙️ Edit report settings')+'\n'+tr(uid,'اختر الإعداد المطلوب تعديله.','Choose a setting to edit.')+'\n━━━━━━━━━━━━━━\n'+tr(uid,'الإعدادات الحالية','Current settings')+'\n'
+    fields=[('shift','الوردية','Shift'),('weekend','الراحة الأسبوعية','Weekly off'),('break_min','الاستراحة','Break'),('late','التأخير','Late allowance'),('early','الانصراف المبكر','Early allowance'),('ot','الحد الأدنى للإضافي','Minimum overtime'),('basis','أساس الشهر','Month basis'),('rest_ot','إضافي الراحة','Rest overtime'),('period','الفترة','Period')]
+    text+='\n'.join(tr(uid,ar,en)+': '+(off_text(uid,s['weekend'].split(',')) if k=='weekend' else current_value(uid,s,k)) for k,ar,en in fields)
+    await panel(c,m,text,kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],[(tr(uid,'إعدادات متقدمة','Advanced settings'),'advanced')],backrow(uid)))
+v8_callback=callback
+async def callback(u,c):
+    q=u.callback_query; x=q.data; uid=q.from_user.id; d=c.user_data; m=q.message
+    if d.get('busy'): return await q.answer(tr(uid,'جاري التحليل','Processing'))
+    s=d.get('settings'); back=[(tr(uid,'↩ رجوع','↩ Back'),'options')]
+    if s and 'file' in d:
+        if x=='edit:weekend' or x.startswith('week:') or x in ('week_save','week_cancel'):
+            await q.answer()
+            if x=='week_cancel': return await options(c,m,uid,d)
+            if x=='week_save':
+                if 'week_draft' in d:
+                    draft=d.pop('week_draft'); s['weekend']=','.join(k for k in calendar.day_name if k in draft)
+                return await options(c,m,uid,d)
+            if x=='edit:weekend' or 'week_draft' not in d: d['week_draft']=list(filter(None,s['weekend'].split(',')))
+            days=set(d['week_draft'])
+            if x.startswith('week:') and x[5:] in DAY_AR: days.symmetric_difference_update({x[5:]})
+            d['week_draft']=list(days); d['stage']='config'
+            text=edit_text(uid,tr(uid,'📅 الراحة الأسبوعية','📅 Weekly off'),off_text(uid,s['weekend'].split(',')),tr(uid,'الأيام المختارة: ','Selected days: ')+off_text(uid,days)+'\n'+tr(uid,'عدد أيام الراحة: ','Days off: ')+str(len(days))+'\n\n'+tr(uid,'حدد الأيام ثم اضغط حفظ.','Select days and save.'))
+            names=list(calendar.day_name); return await panel(c,m,text,kb(*[[(selected_label(tr(uid,DAY_AR[k],k),k in days),'week:'+k) for k in names[i:i+2]] for i in range(0,7,2)],[(tr(uid,'✅ حفظ التعديل','✅ Save'),'week_save')],[(tr(uid,'↩ رجوع بدون حفظ','↩ Cancel'),'week_cancel')]))
+        if x in ('basis','rest','advanced'):
+            await q.answer(); k={'basis':'basis','rest':'rest_ot','advanced':'grace'}[x]; title={'basis':('أساس الشهر','Month basis'),'rest_ot':('إضافي أيام الراحة','Rest-day overtime'),'grace':('طريقة حساب السماح','Threshold calculation')}[k]
+            return await panel(c,m,edit_text(uid,tr(uid,*title),current_value(uid,s,k),tr(uid,'اختر القيمة الجديدة.','Choose a new value.')),kb(*[[(selected_label(tr(uid,ar,en),s.get(k)==v),('grace:'+v if k=='grace' else 'set:'+k+':'+v))] for v,ar,en in CHOICES[k]],back))
+        if x.startswith('pick:') and x[5:] in MIN_LABELS:
+            await q.answer(); k=x[5:]; vals=[0,5,10,15,20,30,45,60,90]; return await panel(c,m,edit_text(uid,tr(uid,*MIN_LABELS[k]),current_value(uid,s,k),tr(uid,'اختر المدة الجديدة.','Choose minutes.')),kb(*[[(selected_label(str(v),str(v)==s[k]),f'set:{k}:{v}') for v in vals[i:i+3]] for i in range(0,len(vals),3)],[(tr(uid,'✏️ قيمة مخصصة','Custom value'),'custom:'+k)],back))
+        if x=='edit:shift':
+            await q.answer(); return await panel(c,m,edit_text(uid,tr(uid,'🕒 الوردية','🕒 Shift'),current_value(uid,s,'shift'),tr(uid,'اختر الوردية.','Choose shift.')),kb(*[[(selected_label(a+' – '+b,(a,b)==(s['start'],s['end'])),'shift:'+a+','+b)] for a,b in [('08:00','17:00'),('09:00','17:00'),('08:00','16:00'),('14:00','22:00'),('22:00','06:00')]],[(tr(uid,'مخصص','Custom'),'custom:shift')],back))
+        if x=='edit:period':
+            await q.answer(); a,b=d['detected']; current=(s['from_date'],s['to_date']); actual=(a.isoformat(),b.isoformat()); full=(a.replace(day=1).isoformat(),b.replace(day=calendar.monthrange(b.year,b.month)[1]).isoformat()); return await panel(c,m,edit_text(uid,tr(uid,'📅 فترة التقرير','📅 Report period'),current_value(uid,s,'period'),tr(uid,'اختر الفترة.','Choose period.')),kb([(selected_label(tr(uid,'فترة الملف','File period'),current==actual),'period:auto'),(selected_label(tr(uid,'الشهر الكامل','Full month'),current==full),'period:month')],[(tr(uid,'فترة مخصصة','Custom dates'),'custom:period')],back))
+        if x.startswith('custom:') and x[7:] in (*MIN_LABELS,'shift','period'):
+            await q.answer(); k=x[7:]; d['stage']=x; prompt={'shift':'08:00 17:00','period':'2026-11-01 2026-11-30'}.get(k,tr(uid,'اكتب عدد الدقائق.','Enter minutes.')); return await panel(c,m,edit_text(uid,tr(uid,'✏️ قيمة مخصصة','✏️ Custom value'),current_value(uid,s,k),prompt),kb(back))
+    return await v8_callback(u,c)
+
 if __name__=='__main__':main()
