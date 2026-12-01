@@ -113,8 +113,8 @@ def main():
     summary['Approved leave']=summary['Leave']+summary['Leave Work']
     summary['Rest days']=summary['Weekend']+summary['Holiday']+summary['Weekend Work']+summary['Holiday Work']
     identity=['ID']+(['Name'] if a.roster else [])
-    summary_cols=identity+['Working days','Present','Absent','Missing Punch (workdays)','Approved leave','Rest days','Late min','Early min','OT min','Attendance rate']
-    payroll_cols=identity+['Month basis days','Present','Absent','Missing Punch (workdays)','Approved leave','Late min','Early min','Permission min','Regular OT min','Weekend OT min','Holiday OT min','Leave OT min','OT min']
+    summary_cols=identity+['Working days','Present','Absent','Missing Punch (workdays)','Approved leave','Weekend','Weekend Work','Holiday','Holiday Work','Recorded hours','Late min','Early min','OT min','Attendance rate']
+    payroll_cols=identity+['Month basis days','Present','Absent','Missing Punch (workdays)','Approved leave','Recorded hours','Late min','Early min','Permission min','Regular OT min','Weekend OT min','Holiday OT min','Leave OT min','OT min']
     matrix=matrix[['ID']+days+['Present','Absent','Missing']]
     if a.roster: matrix.insert(1,'Name',matrix.ID.map(names).fillna(''))
     daily_cols=['Date']+identity+['Shift','In','Out','Status','Late min','Early min','OT min','Recorded hours']
@@ -129,7 +129,7 @@ def main():
         fmt=lambda **kw:book.add_format(kw)
         header=fmt(bg_color='#173650',font_color='white',bold=True,text_wrap=True,valign='vcenter'); total=fmt(bg_color='#DCE8F2',bold=True,num_format='0.00'); datefmt=fmt(num_format='dd/mm/yyyy'); timefmt=fmt(num_format='dd/mm hh:mm'); num=fmt(num_format='0.00'); durationfmt=fmt(num_format='[h]:mm'); durationtotal=fmt(bg_color='#DCE8F2',bold=True,num_format='[h]:mm'); integer=fmt(num_format='0'); integertotal=fmt(bg_color='#DCE8F2',bold=True,num_format='0'); pct=fmt(num_format='0.0%'); title=fmt(bg_color='#173650',font_color='white',bold=True,font_size=22,valign='vcenter'); klabel=fmt(bg_color='#E5EDF5',bold=True,font_color='#173650',align='center'); kval=fmt(bg_color='#E5EDF5',bold=True,font_size=22,align='center',num_format='0'); kduration=fmt(bg_color='#E5EDF5',bold=True,font_size=22,align='center',num_format='[h]:mm'); kpct=fmt(bg_color='#E5EDF5',bold=True,font_size=22,align='center',num_format='0.0%')
         def setup(ws):
-            ws.hide_gridlines(2); ws.set_landscape(); ws.set_paper(9); ws.fit_to_pages(1,0); ws.set_margins(.25,.25,.4,.4); ws.set_footer('&LAttendance Analyzer V4&RPage &P of &N');
+            ws.hide_gridlines(2); ws.set_landscape(); ws.set_paper(9); ws.fit_to_pages(1,0); ws.set_margins(.25,.25,.4,.4); ws.set_footer('&LAttendance Analyzer V7&RPage &P of &N');
             if a.lang=='ar': ws.right_to_left()
         dash=book.add_worksheet(tr('Dashboard')); setup(dash); dash.set_column('A:L',12); dash.merge_range('A1:L2',tr('Dashboard'),title); dash.merge_range('A3:L3',f'{first:%d/%m/%Y} – {last:%d/%m/%Y}'); scheduled=df[df.Scheduled]; rate=(scheduled.Status=='Present').mean() if len(scheduled) else None
         cards=[('Employees',len(ids)),('Attendance rate',rate),('Present',int((df.Status=='Present').sum())),('Absent',int((df.Status=='Absent').sum())),('Missing Punch (workdays)',int((scheduled.Status=='Missing').sum())),('Recorded hours',df['Recorded hours'].sum()),('OT min',df['OT min'].sum()),('Late min',df['Late min'].sum())]
