@@ -7,6 +7,62 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Mess
 BASE=Path(__file__).resolve().parent
 DB_PATH=Path(os.getenv('ATTENDANCE_DB_PATH', str(BASE/'attendance_bot.db')))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+# Cloud backup: single writer, version-checked snapshots.
+import base64, hashlib, json, urllib.request, time, logging
+BACKUP_URL=os.getenv('BACKUP_API_URL','').strip()
+BACKUP_KEY=os.getenv('BACKUP_API_KEY','').strip()
+CLOUD_ENABLED=bool(BACKUP_URL and BACKUP_KEY)
+CLOUD_INTERVAL=max(60,int(os.getenv('BACKUP_INTERVAL_SECONDS','3600')))
+cloud_version=None
+cloud_hash=None
+cloud_status='لم تتم المزامنة بعد'
+cloud_ready=False
+
+def cloud_api(action, **fields):
+    body=json.dumps(dict(action=action,key=BACKUP_KEY,**fields)).encode()
+    req=urllib.request.Request(BACKUP_URL,data=body,headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=60) as res:
+        result=json.load(res)
+    if not result.get('ok'): raise RuntimeError(result.get('error','Cloud API failed'))
+    return result
+
+def validate_db(path):
+    with sqlite3.connect(path) as conn:
+        if conn.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Invalid SQLite database')
+        tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {'users','settings','payments','preferences','events'} <= tables: raise ValueError('Incomplete database')
+
+def cloud_bootstrap():
+    global cloud_version,cloud_hash,cloud_ready,cloud_status
+    if bool(BACKUP_URL)!=bool(BACKUP_KEY): raise RuntimeError('Set both backup environment variables')
+    if not CLOUD_ENABLED: return
+    local=DB_PATH.exists() and DB_PATH.stat().st_size>0
+    if local: validate_db(DB_PATH)
+    try: result=cloud_api('restore')
+    except Exception:
+        if not local: raise RuntimeError('Cloud unavailable; refusing to initialize empty database')
+        cloud_status='تعذر الاتصال - النسخ متوقف لحماية البيانات'; return
+    if result.get('exists'):
+        cloud_version=result['version']; cloud_hash=result['hash']
+        if not local:
+            data=result['data']
+            if hashlib.sha256(data.encode()).hexdigest()!=cloud_hash: raise ValueError('Backup checksum mismatch')
+            fd,tmp=tempfile.mkstemp(dir=DB_PATH.parent); os.close(fd)
+            try:
+                Path(tmp).write_bytes(base64.b64decode(data,validate=True)); validate_db(tmp); os.replace(tmp,DB_PATH)
+            finally:
+                if os.path.exists(tmp): os.unlink(tmp)
+            cloud_status='تمت الاستعادة من Google Sheets'
+        else:
+            # Never assume a different local snapshot is newer than the cloud.
+            with sqlite3.connect(DB_PATH) as conn:
+                local_version=conn.execute('SELECT v FROM settings WHERE k=?',('cloud_base_version',)).fetchone()
+            if not local_version or local_version[0]!=cloud_version:
+                cloud_status='تعارض النسخ - المزامنة متوقفة'; return
+    cloud_ready=True
+
+cloud_bootstrap()
+
 DB=sqlite3.connect(DB_PATH); DB.row_factory=sqlite3.Row
 DB.executescript('''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, lang TEXT DEFAULT 'ar', used INTEGER DEFAULT 0, credits INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, status TEXT DEFAULT 'pending', price TEXT);''')
 for k,v in [('mode','free'),('price','50'),('quota','1'),('wallet',os.getenv('ATTENDANCE_WALLET',''))]: DB.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',(k,v))
@@ -438,7 +494,7 @@ async def admin(u,c):
     daily=scalar('SELECT count(*) FROM events WHERE kind="success" AND day=?',(today,)); failed=scalar('SELECT count(*) FROM events WHERE kind="failure"')
     income=lambda pattern: scalar('SELECT coalesce(sum(amount),0) FROM events WHERE kind="payment" AND day LIKE ?',(pattern,))
     text=f'🛡️ لوحة الإدارة | Attendance Pro\n━━━━━━━━━━━━━━\n📊 إحصائيات الاستخدام\nإجمالي العملاء: {n}\nتقارير اليوم: {daily}\nالتقارير الناجحة: {success}\nالتقارير الفاشلة: {failed}\n\n💰 الإحصائيات المالية\nإيرادات اليوم: {income(today):g} ج.م\nإيرادات الشهر: {income(month):g} ج.م\nمدفوعات قيد المراجعة: {pending}\n\n⚙️ إعدادات الخدمة\nحالة الخدمة: '+('صيانة' if setting('maintenance')=='1' else '🟢 تعمل')+'\nنظام التشغيل: '+('مجاني' if setting('mode')=='free' else 'مدفوع')+f'\nسعر التقرير: {setting("price")} ج.م\nالتجربة المجانية: {setting("quota")} تقرير\n\nآخر نسخة تلقائية: {setting("last_backup") or "لم ترسل بعد"}'
-    await panel(c,u.effective_message,text,kb([(f'💳 مراجعة المدفوعات ({pending})','a:payments')],[('👥 إدارة العملاء','a:users'),('⚙️ إعدادات الخدمة','a:settings')],[('📊 تقرير الاستخدام','a:report'),('🎁 إضافة رصيد','a:credit')],[('📢 إرسال إعلان','a:broadcast'),('💾 نسخة احتياطية','a:backup')],[('🔄 تحديث البيانات','a:home'),('🏠 القائمة الرئيسية','home')]))
+    await panel(c,u.effective_message,text,kb([(f'💳 مراجعة المدفوعات ({pending})','a:payments')],[('👥 إدارة العملاء','a:users'),('⚙️ إعدادات الخدمة','a:settings')],[('📊 تقرير الاستخدام','a:report'),('🎁 إضافة رصيد','a:credit')],[('📢 إرسال إعلان','a:broadcast'),('💾 نسخة احتياطية','a:backup')],[('☁️ النسخ السحابي','a:cloud')],[('🔄 تحديث البيانات','a:home'),('🏠 القائمة الرئيسية','home')]))
 previous_callback=callback; previous_receive=receive
 async def callback(u,c):
     x=u.callback_query.data; uid=u.effective_user.id; m=u.effective_message; d=c.user_data
@@ -573,5 +629,87 @@ async def callback(u,c):
         if x.startswith('custom:') and x[7:] in (*MIN_LABELS,'shift','period'):
             await q.answer(); k=x[7:]; d['stage']=x; prompt={'shift':'08:00 17:00','period':'2026-11-01 2026-11-30'}.get(k,tr(uid,'اكتب عدد الدقائق.','Enter minutes.')); return await panel(c,m,edit_text(uid,tr(uid,'✏️ قيمة مخصصة','✏️ Custom value'),current_value(uid,s,k),prompt),kb(back))
     return await v8_callback(u,c)
+
+
+# V10 background synchronization. Network and snapshot I/O run off the event loop.
+import threading
+cloud_mutex=threading.Lock()
+cloud_last_digest=None
+cloud_dirty=threading.Event()
+_cloud_changed=False
+def cloud_trace(sql):
+    global _cloud_changed
+    q=sql.strip().upper()
+    if q.startswith(('UPDATE USERS','UPDATE SETTINGS','UPDATE PAYMENTS','INSERT INTO PAYMENTS','INSERT INTO EVENTS','INSERT OR REPLACE INTO PREFERENCES')): _cloud_changed=True
+    if q=='COMMIT' and _cloud_changed:
+        _cloud_changed=False; cloud_dirty.set()
+DB.set_trace_callback(cloud_trace)
+if CLOUD_ENABLED and cloud_ready and cloud_version:
+    DB.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('cloud_base_version',cloud_version)); DB.commit()
+
+def cloud_snapshot(force=False):
+    global cloud_version,cloud_hash,cloud_status,cloud_last_digest
+    if not CLOUD_ENABLED or not cloud_ready: return False
+    with cloud_mutex, tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'snapshot.db'
+        with sqlite3.connect(DB_PATH,timeout=15) as source, sqlite3.connect(path) as dest:
+            source.backup(dest)
+        validate_db(path)
+        with sqlite3.connect(path) as conn:
+            conn.execute("DELETE FROM settings WHERE k='cloud_base_version'"); conn.commit()
+            digest=hashlib.sha256('\n'.join(conn.iterdump()).encode()).hexdigest()
+        if digest==cloud_last_digest and not force: return True
+        data=base64.b64encode(path.read_bytes()).decode('ascii'); checksum=hashlib.sha256(data.encode()).hexdigest()
+        result=cloud_api('backup',data=data,hash=checksum,expected_version=cloud_version)
+        cloud_version=result['version']; cloud_hash=checksum
+        with sqlite3.connect(DB_PATH,timeout=15) as conn:
+            conn.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('cloud_base_version',cloud_version)); conn.commit()
+        cloud_last_digest=digest; cloud_status='آخر مزامنة: '+cairo_now().strftime('%d/%m/%Y %H:%M')
+        return True
+
+async def cloud_sync(force=False):
+    global cloud_status
+    try: return await asyncio.to_thread(cloud_snapshot,force)
+    except Exception:
+        cloud_status='فشل النسخ - ستتم إعادة المحاولة'; logging.exception('Cloud backup failed'); return False
+
+async def cloud_loop(app):
+    next_run=0
+    while True:
+        if cloud_dirty.is_set() or time.monotonic()>=next_run:
+            cloud_dirty.clear()
+            ok=await cloud_sync()
+            next_run=time.monotonic()+(CLOUD_INTERVAL if ok else 60)
+        await asyncio.sleep(5)
+
+old_backup_start=backup_start
+old_backup_stop=backup_stop
+async def backup_start(app):
+    await old_backup_start(app)
+    if CLOUD_ENABLED: app.bot_data['cloud_task']=asyncio.create_task(cloud_loop(app))
+async def backup_stop(app):
+    task=app.bot_data.get('cloud_task')
+    if task:
+        task.cancel()
+        try: await task
+        except asyncio.CancelledError: pass
+    await old_backup_stop(app)
+
+old_admin=admin
+async def admin(u,c):
+    await old_admin(u,c)
+
+old_callback_cloud=callback
+async def callback(u,c):
+    if u.callback_query.data=='a:cloud':
+        await u.callback_query.answer()
+        if u.effective_user.id!=ADMIN:return
+        return await panel(c,u.effective_message,'☁️ النسخ السحابي\n'+cloud_status+'\nالمزامنة: كل '+str(CLOUD_INTERVAL//60)+' دقيقة',kb([('🔄 مزامنة الآن','a:cloud_now')],[('↩ رجوع','a:home')]))
+    if u.callback_query.data=='a:cloud_now':
+        await u.callback_query.answer()
+        if u.effective_user.id!=ADMIN:return
+        cloud_dirty.set()
+        return await panel(c,u.effective_message,'تم طلب المزامنة في الخلفية.\n'+cloud_status,kb([('تحديث الحالة','a:cloud')],[('↩ رجوع','a:home')]))
+    return await old_callback_cloud(u,c)
 
 if __name__=='__main__':main()
