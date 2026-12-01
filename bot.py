@@ -89,7 +89,7 @@ async def callback(u,c):
    async with LOCK:
     with tempfile.TemporaryDirectory() as tmp:
      async def download(item,name):
-      fid,ext=item; path=Path(tmp)/(name+ext); f=await c.bot.get_file(fid); await f.download_to_drive(path); return str(path)
+      path=Path(tmp)/(name+'.csv'); path.write_bytes(item); return str(path)
      inp=await download(d['file'],'punches'); out=Path(tmp)/'Attendance_Report.xlsx'; args=[sys.executable,str(BASE/'attendance_analyzer_v4.py'),inp,'--output',str(out),'--lang',r['lang']]
      for k,v in d['settings'].items():
       if v or k=='weekend':args.extend(['--'+k.replace('_','-'),v])
@@ -101,14 +101,18 @@ async def callback(u,c):
      if proc.returncode:raise ValueError('Invalid input or settings')
      with out.open('rb') as f:await m.reply_document(f,filename=out.name,caption=t(uid,'تقرير الحضور جاهز','Your attendance report is ready'))
      DB.execute('UPDATE users SET used=used+1, credits=credits-? WHERE id=?',(int(paid),uid));DB.commit()
-   reset(d);d.pop('_panel',None);await panel(c,m,t(uid,'✅ التقرير جاهز.','✅ Report ready.'),reply_markup=home(uid))
-  except Exception as e: await panel(c,m,t(uid,'تعذر إنشاء التقرير. راجع الأعمدة والإعدادات. لم يتم خصم رصيد.','Report failed. Check columns and settings. No credit charged.'));await config(c,m,uid,d)
+   old=d.get('_panel'); reset(d);d.pop('_panel',None);
+   if old:
+    try: await c.bot.delete_message(m.chat_id,old)
+    except Exception: pass
+   await panel(c,m,t(uid,'✅ التقرير جاهز.','✅ Report ready.'),reply_markup=home(uid))
+  except Exception as e: await panel(c,m,t(uid,'تعذر إنشاء التقرير. راجع الأعمدة والإعدادات. لم يتم خصم رصيد.','Report failed. Check columns and settings. No credit charged.'),kb([(t(uid,'رجوع','Back'),'back')]))
   finally:d.pop('busy',None)
 async def receive(u,c):
  m=u.message;uid=m.from_user.id;d=c.user_data;stage=d.get('stage','');user(uid)
  if d.get('busy'):return
  if stage=='payment' and (m.photo or m.document):
-  cur=DB.execute('INSERT INTO payments(uid,price) VALUES (?,?)',(uid,d['price']));DB.commit();pid=cur.lastrowid; await c.bot.copy_message(ADMIN,m.chat_id,m.message_id);await c.bot.send_message(ADMIN,f'Payment #{pid} | User {uid} | {d["price"]} EGP',reply_markup=kb([('Approve',f'approve:{pid}'),('Reject',f'reject:{pid}')]));d['stage']='config' if 'file' in d else '';return await m.reply_text(t(uid,'تم إرسال الدفع للمراجعة','Payment sent for review'))
+  cur=DB.execute('INSERT INTO payments(uid,price) VALUES (?,?)',(uid,d['price']));DB.commit();pid=cur.lastrowid; await c.bot.copy_message(ADMIN,m.chat_id,m.message_id);await c.bot.send_message(ADMIN,f'Payment #{pid} | User {uid} | {d["price"]} EGP',reply_markup=kb([('Approve',f'approve:{pid}'),('Reject',f'reject:{pid}')]));d['stage']='config' if 'file' in d else '';return
  if m.document and (stage=='file' or stage.startswith('aux:')):
   ext=Path(m.document.file_name or '').suffix.lower()
   if ext not in ('.xlsx','.xls','.csv','.txt') or (m.document.file_size or 0)>10_000_000:return await m.reply_text('Excel / CSV only, max 10 MB')
@@ -149,4 +153,193 @@ def main():
  if not token or not ADMIN:raise SystemExit('Set ATTENDANCE_BOT_TOKEN and ATTENDANCE_ADMIN_ID first')
  start_web_server()
  app=Application.builder().token(token).build();app.add_handler(CommandHandler('start',start));app.add_handler(CommandHandler('admin',admin));app.add_handler(CommandHandler(['mode','price','quota','wallet'],adminset));app.add_handler(CallbackQueryHandler(callback));app.add_handler(MessageHandler(~filters.COMMAND,receive));app.run_polling()
+# UI and input normalization layer
+import json, io
+import pandas as pd
+import xlsxwriter
+from datetime import datetime, timedelta
+from attendance_analyzer_v4 import read as read_table
+DB.execute('CREATE TABLE IF NOT EXISTS preferences(uid INTEGER PRIMARY KEY, data TEXT)'); DB.commit()
+old_callback=callback
+old_receive=receive
+old_panel=panel
+old_reset=reset
+
+def reset(d):
+    old_reset(d)
+
+def tr(uid, ar, en): return t(uid,ar,en)
+def backrow(uid): return [(tr(uid,'↩ رجوع','↩ Back'),'back')]
+async def panel(c,m,text,reply_markup=None):
+    d=c.user_data; old=d.get('_panel'); mid=m.message_id
+    if old and mid>old:
+        try: await c.bot.delete_message(m.chat_id,old)
+        except Exception: pass
+        d.pop('_panel',None)
+    return await old_panel(c,m,text,reply_markup)
+
+def saved(uid):
+    s=defaults(); r=DB.execute('SELECT data FROM preferences WHERE uid=?',(uid,)).fetchone()
+    if r: s.update(json.loads(r[0]))
+    return s
+
+def config_text(uid,d):
+    s=d['settings']; return tr(uid,'📋 راجع التقرير','📋 Review report')+'\n\n'+tr(uid,'الملف: ','File: ')+d.get('filename','')+'\n'+tr(uid,'الفترة: ','Period: ')+ (s['from_date']+' → '+s['to_date'] if s['from_date'] else tr(uid,'تلقائي','Auto'))+'\n'+tr(uid,'العمل: ','Shift: ')+s['start']+' – '+s['end']+'\n'+tr(uid,'الراحة: ','Weekly off: ')+(s['weekend'] or '—')+'\n'+tr(uid,'تأخير / مبكر / إضافي (د): ','Late / early / OT (min): ')+ ' / '.join(s[k] for k in ('late','early','ot'))+'\n'+tr(uid,'أساس الشهر: ','Month basis: ')+s['basis']+'\n'+tr(uid,'استراحة (د): ','Break (min): ')+s['break_min']+'\n'+tr(uid,'إضافي الراحة: ','Rest OT: ')+s['rest_ot']
+async def config(c,msg,uid,d):
+    d['stage']='config'
+    await panel(c,msg,config_text(uid,d),kb([(tr(uid,'✅ إنشاء التقرير','✅ Generate report'),'run')],[(tr(uid,'⚙️ تعديل الإعدادات','⚙️ Settings'),'options'),(tr(uid,'📎 ملفات إضافية','📎 Optional files'),'extras')],[(tr(uid,'🏠 الرئيسية','🏠 Home'),'home')]))
+async def options(c,m,uid,d):
+    await panel(c,m,tr(uid,'⚙️ اختار الإعداد المطلوب','⚙️ Choose a setting'),kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],backrow(uid)))
+SPECS={'file':(['ID','Timestamp'],['1001','2026-11-01 08:00:00']), 'roster':(['ID','Name','Department'],['1001','Ahmed','HR']), 'leaves':(['ID','From','To','Type','Minutes'],['1001','2026-11-01','2026-11-01','leave',0]), 'shifts':(['ID','Date','Start','End'],['1001','2026-11-01','08:00','17:00']), 'holidays':(['Date'],['2026-11-01'])}
+def template(kind):
+    cols,example=SPECS[kind]; buf=io.BytesIO(); w=xlsxwriter.Workbook(buf,{'in_memory':True}); s=w.add_worksheet('Data'); h=w.add_format({'bold':True,'bg_color':'#17365D','font_color':'white'}); s.write_row(0,0,cols,h); s.set_column(0,len(cols)-1,24); s.freeze_panes(1,0); s.autofilter(0,0,500,len(cols)-1)
+    for j,k in enumerate(cols):
+        if k=='ID': s.set_column(j,j,20,w.add_format({'num_format':'@'}))
+        if k in ('Date','From','To'): s.data_validation(1,j,5000,j,{'validate':'date','criteria':'between','minimum':datetime(2000,1,1),'maximum':datetime(2100,1,1)}); s.set_column(j,j,24,w.add_format({'num_format':'yyyy-mm-dd'}))
+        if k=='Minutes': s.data_validation(1,j,5000,j,{'validate':'integer','criteria':'between','minimum':0,'maximum':1440})
+        if k=='Type': s.data_validation(1,j,5000,j,{'validate':'list','source':['leave','late','early']})
+    a=w.add_worksheet('Example'); a.write_row(0,0,cols,h); a.write_row(1,0,example); a.set_column(0,len(cols)-1,24); a.write(4,0,'Fill Data only / املأ صفحة Data فقط'); a.write(5,0,'leave = إجازة | late = إذن تأخير | early = إذن انصراف'); w.close(); return buf.getvalue()
+async def extras(c,m,uid,d):
+    rows=[]
+    for k,ar,en in [('roster','الموظفين','Employees'),('leaves','الإجازات والأذونات','Leaves & permissions'),('holidays','العطلات','Holidays'),('shifts','الورديات','Shifts')]:
+        rows.append([( ('✓ ' if k in d else '')+tr(uid,ar,en),'aux:'+k)])
+    await panel(c,m,tr(uid,'📎 ملفات اختيارية — اختار الملف أو ارجع للمتابعة','📎 Optional files — choose a file or go back'),kb(*rows,backrow(uid)))
+async def upload_screen(c,m,uid,d,k):
+    d['stage']='file' if k=='file' else 'aux:'+k
+    await panel(c,m,tr(uid,'ارفع ملف Excel أو CSV، أو حمّل نموذج جاهز للتعبئة.','Upload Excel or CSV, or download a blank template.'),kb([(tr(uid,'📥 تحميل نموذج','📥 Download template'),'template:'+k)],[(tr(uid,'حذف الملف','Remove file'),'remove:'+k)] if k in d and k!='file' else backrow(uid),backrow(uid)) if k in d and k!='file' else kb([(tr(uid,'📥 تحميل نموذج','📥 Download template'),'template:'+k)],backrow(uid)))
+
+def normalize(path,kind):
+    df=read_table(path); df.columns=[str(x).strip() for x in df.columns]; df=df.loc[~df.astype(str).apply(lambda x:x.str.strip().eq('')).all(axis=1)].copy()
+    aliases={'ID':['id','employee id','employee code','emp id','ac-no.','الكود','كود الموظف','رقم الموظف'],'Timestamp':['timestamp','datetime','date time','punch time','وقت البصمة','التاريخ والوقت'],'Date':['date','التاريخ'],'Time':['time','الوقت'],'Name':['name','employee name','الاسم'],'Department':['department','القسم'],'From':['from','من تاريخ'],'To':['to','إلى تاريخ','الى تاريخ'],'Type':['type','النوع'],'Minutes':['minutes','دقائق الإذن'],'Start':['start','بداية العمل'],'End':['end','نهاية العمل']}
+    df=df.rename(columns={c:k for c in df.columns for k,vs in aliases.items() if c.lower() in vs})
+    if df.columns.duplicated().any(): raise ValueError('Duplicate headers')
+    if kind=='file' and 'Timestamp' not in df and {'Date','Time'}<=set(df): df['Timestamp']=df.Date+' '+df.Time
+    if kind=='leaves' and 'Date' not in df:
+        rows=[]
+        for r in df.to_dict('records'):
+            a,b=pd.Timestamp(r['From']),pd.Timestamp(r['To']); n=(b-a).days
+            if not 0<=n<=366: raise ValueError('Invalid leave period')
+            if r['Type'].lower()!='leave' and n: raise ValueError('Permission must be one day')
+            for dt in pd.date_range(a,b): rows.append({'ID':r['ID'],'Date':dt.date().isoformat(),'Type':r['Type'],'Minutes':r.get('Minutes','0')})
+        df=pd.DataFrame(rows,columns=['ID','Date','Type','Minutes'])
+    required={'file':['ID','Timestamp'],'roster':['ID'],'leaves':['ID','Date','Type'],'shifts':['ID','Date','Start','End'],'holidays':['Date']}[kind]
+    if not set(required)<=set(df): raise ValueError('Required: '+', '.join(required))
+    if df.empty: raise ValueError('Empty file')
+    for col in required:
+        if df[col].astype(str).str.strip().eq('').any(): raise ValueError('Empty '+col)
+    if 'ID' in df: df['ID']=df.ID.astype(str).str.strip()
+    if kind=='roster' and df.ID.duplicated().any(): raise ValueError('Duplicate employee IDs')
+    for col in ('Date','Timestamp'):
+        if col in df:
+            vals=[pd.Timestamp(v) for v in df[col]]
+            if any(pd.isna(v) or v.tzinfo is not None for v in vals): raise ValueError('Invalid '+col)
+            df[col]=[v.strftime('%Y-%m-%d %H:%M:%S' if col=='Timestamp' else '%Y-%m-%d') for v in vals]
+    if kind=='leaves':
+        df.Type=df.Type.str.lower().str.strip(); df['Minutes']=df.get('Minutes','0'); df.Minutes=df.Minutes.replace('', '0').astype(int)
+        if not df.Type.isin(['leave','late','early']).all() or not df.Minutes.between(0,1440).all(): raise ValueError('Invalid leave type or minutes')
+    if kind=='shifts':
+        for col in ('Start','End'): df[col]=[datetime.strptime(str(v)[:5],'%H:%M').strftime('%H:%M') for v in df[col]]
+        if df.duplicated(['ID','Date']).any() or (df.Start==df.End).any(): raise ValueError('Invalid or duplicate shift')
+    return df
+
+async def callback(u,c):
+    q=u.callback_query; x=q.data; uid=q.from_user.id; d=c.user_data; m=q.message
+    if x.startswith(('approve:','reject:')): return await old_callback(u,c)
+    if d.get('busy'): return await q.answer(tr(uid,'جاري التحليل','Processing'))
+    if x.startswith('adm:'):
+        await q.answer()
+        if uid!=ADMIN: return
+        _,k,v=x.split(':'); DB.execute('UPDATE settings SET v=? WHERE k=?',(v,k)); DB.commit(); return await admin(u,c)
+    if x=='new':
+        await q.answer(); reset(d); d['settings']=saved(uid); d['settings'].update(from_date='',to_date='',holidays=''); return await upload_screen(c,m,uid,d,'file')
+    if x.startswith('template:'):
+        await q.answer(); k=x.split(':')[1]; await m.reply_document(template(k),filename=k+'_template.xlsx'); old=d.pop('_panel',None)
+        if old:
+            try: await c.bot.delete_message(m.chat_id,old)
+            except Exception: pass
+        return await upload_screen(c,m,uid,d,k)
+    if x=='admin': await q.answer(); return await admin(u,c)
+    if x=='options': await q.answer(); return await options(c,m,uid,d)
+    if x=='extras': await q.answer(); return await extras(c,m,uid,d)
+    if x.startswith('aux:'): await q.answer(); return await upload_screen(c,m,uid,d,x[4:])
+    if x.startswith('remove:'):
+        await q.answer(); k=x[7:]; d.pop(k,None)
+        if k=='holidays': d['settings']['holidays']=''
+        return await extras(c,m,uid,d)
+    if x.startswith('pick:'):
+        await q.answer(); k=x[5:]; vals=[0,5,10,15,20,30,45,60,90]; return await panel(c,m,tr(uid,'اختار عدد الدقائق','Choose minutes'),kb(*[[(str(v),f'set:{k}:{v}') for v in vals[i:i+3]] for i in range(0,len(vals),3)],[(tr(uid,'قيمة أخرى','Custom'),'custom:'+k)],backrow(uid)))
+    if x=='edit:shift':
+        await q.answer(); return await panel(c,m,tr(uid,'اختار الوردية','Choose shift'),kb(*[[(a+' – '+b,'shift:'+a+','+b)] for a,b in [('08:00','17:00'),('09:00','17:00'),('08:00','16:00'),('14:00','22:00'),('22:00','06:00')]],[(tr(uid,'مخصص','Custom'),'custom:shift')],backrow(uid)))
+    if x.startswith('shift:'):
+        await q.answer(); a,b=x[6:].split(','); d['settings'].update(start=a,end=b); return await config(c,m,uid,d)
+    if x=='edit:weekend' or x.startswith('week:'):
+        await q.answer(); s=d['settings']; days=set(filter(None,s['weekend'].split(',')))
+        if x.startswith('week:'): k=x[5:]; days.symmetric_difference_update({k}); s['weekend']=','.join(sorted(days))
+        names=list(zip(calendar.day_name,['الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت','الأحد'])); return await panel(c,m,tr(uid,'حدد أيام الراحة ثم اضغط تم','Select weekly days off then Done'),kb(*[[(('✓ ' if en in days else '')+tr(uid,ar,en),'week:'+en) for en,ar in names[i:i+2]] for i in range(0,7,2)],[(tr(uid,'تم','Done'),'back')]))
+    if x=='edit:period':
+        await q.answer(); return await panel(c,m,tr(uid,'اختار فترة التقرير','Choose report period'),kb([(tr(uid,'فترة الملف','File period'),'period:auto'),(tr(uid,'الشهر الكامل','Full month'),'period:month')],[(tr(uid,'فترة مخصصة','Custom dates'),'custom:period')],backrow(uid)))
+    if x.startswith('period:'):
+        await q.answer(); a,b=d['detected'];
+        if x.endswith('month'): a=a.replace(day=1); b=b.replace(day=calendar.monthrange(b.year,b.month)[1])
+        d['settings'].update(from_date=a.isoformat(),to_date=b.isoformat()); return await config(c,m,uid,d)
+    if x.startswith('custom:'):
+        await q.answer(); k=x[7:]; d['stage']='custom:'+k; return await panel(c,m,{'shift':'08:00 17:00','period':'2026-11-01 2026-11-30'}.get(k,tr(uid,'اكتب عدد الدقائق','Enter minutes')),kb(backrow(uid)))
+    if x=='run' and 'file' in d:
+        s={k:v for k,v in d['settings'].items() if k not in ('from_date','to_date','holidays')}; DB.execute('INSERT OR REPLACE INTO preferences VALUES (?,?)',(uid,json.dumps(s))); DB.commit()
+    return await old_callback(u,c)
+
+async def receive(u,c):
+    m=u.message; uid=m.from_user.id; d=c.user_data; stage=d.get('stage',''); user(uid)
+    if d.get('busy'): return
+    if stage=='payment':
+        await old_receive(u,c)
+        if m.photo or m.document:
+            try: await m.delete()
+            except Exception: pass
+            return await panel(c,m,tr(uid,'تم إرسال الدفع للمراجعة','Payment sent for review'),kb(backrow(uid)))
+        return
+    if m.document and (stage=='file' or stage.startswith('aux:')):
+        k='file' if stage=='file' else stage[4:]; ext=Path(m.document.file_name or '').suffix.lower()
+        try:
+            if ext not in ('.xlsx','.xls','.csv','.txt') or (m.document.file_size or 0)>10_000_000: raise ValueError('Excel / CSV, max 10 MB')
+            with tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp)/('input'+ext); await (await c.bot.get_file(m.document.file_id)).download_to_drive(p); df=await asyncio.to_thread(normalize,p,k)
+            if k=='file':
+                a,b=min(df.Timestamp),max(df.Timestamp); a,b=date.fromisoformat(a[:10]),date.fromisoformat(b[:10]);
+                if (b-a).days>366: raise ValueError('Maximum period: 367 days')
+                d['detected']=(a,b); d['settings'].update(from_date=a.isoformat(),to_date=b.isoformat()); d['filename']=m.document.file_name; d['count']=df.ID.nunique()
+            if k=='holidays': d['settings']['holidays']=','.join(sorted(set(df.Date)))
+            d[k]=df.to_csv(index=False).encode('utf-8-sig')
+        except Exception as e:
+            try: await m.delete()
+            except Exception: pass
+            return await panel(c,m,tr(uid,'⚠️ راجع الملف: ','⚠️ Check file: ')+str(e)[:180],kb([(tr(uid,'تحميل نموذج','Download template'),'template:'+k)],backrow(uid)))
+        try: await m.delete()
+        except Exception: pass
+        if k=='file': d['stage']='config'
+        if k=='file': return await panel(c,m,tr(uid,'✅ تم استلام الملف\nعدد الموظفين المكتشفين: ','✅ File received\nDetected employees: ')+str(d['count'])+'\n'+config_text(uid,d),kb([(tr(uid,'متابعة وإنشاء التقرير','Generate report'),'run')],[(tr(uid,'تعديل الإعدادات','Settings'),'options'),(tr(uid,'ملفات إضافية','Optional files'),'extras')],[(tr(uid,'الرئيسية','Home'),'home')]))
+        return await extras(c,m,uid,d)
+    if stage.startswith('custom:') and m.text:
+        k=stage[7:]; v=m.text.strip(); s=d['settings']
+        try:
+            if k=='shift':
+                a,b=v.split(); datetime.strptime(a,'%H:%M'); datetime.strptime(b,'%H:%M'); assert a!=b; s.update(start=a,end=b)
+            elif k=='period':
+                a,b=map(date.fromisoformat,v.split()); assert 0<=(b-a).days<=366; s.update(from_date=a.isoformat(),to_date=b.isoformat())
+            else: assert 0<=int(v)<=1440; s[k]=str(int(v))
+        except Exception: return await panel(c,m,tr(uid,'قيمة غير صحيحة، حاول مرة أخرى','Invalid value, try again'),kb(backrow(uid)))
+        try: await m.delete()
+        except Exception: pass
+        return await config(c,m,uid,d)
+    try: await m.delete()
+    except Exception: pass
+    return await panel(c,m,tr(uid,'استخدم الأزرار للمتابعة','Use the buttons to continue'),kb(backrow(uid)))
+
+async def admin(u,c):
+    uid=u.effective_user.id
+    if uid!=ADMIN:return
+    n=DB.execute('SELECT count(*),coalesce(sum(used),0) FROM users').fetchone()
+    await panel(c,u.effective_message,f'Admin | الإدارة\nUsers: {n[0]} | Reports: {n[1]}\nMode: {setting("mode")} | Price: {setting("price")} EGP | Quota: {setting("quota")}',kb([('Free','adm:mode:free'),('Paid','adm:mode:paid')],[(str(v)+' EGP',f'adm:price:{v}') for v in (25,50,100)],[(str(v)+' free',f'adm:quota:{v}') for v in (0,1,3)],[('Home','home')]))
+
 if __name__=='__main__':main()
+
