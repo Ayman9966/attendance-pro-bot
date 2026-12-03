@@ -85,7 +85,7 @@ def home(uid):
   rows.append([(t(uid,'💳 الأسعار والشحن','💳 Pricing & top-up'),'pricing'),account])
  else:
   rows.append([account])
- rows.append([('🌐 العربية / English','language'),(t(uid,'ℹ️ المساعدة','ℹ️ Help'),'help')])
+ rows.append([('🌐 العربية / English','language'),(t(uid,'📚 دليل الاستخدام','📚 User guide'),'help')])
  return kb(*rows)
 def welcome(uid):
  r=user(uid); balance=t(uid,'الاستخدام مجاني حالياً','Currently free') if setting('mode')=='free' else t(uid,f'تقارير مجانية: {max(0,int(setting("quota"))-r["used"])} | رصيد مدفوع: {r["credits"]}',f'Free reports: {max(0,int(setting("quota"))-r["used"])} | Paid credits: {r["credits"]}')
@@ -869,5 +869,33 @@ async def receive(u,c):
     if d.get('stage')=='topup_amount' and u.effective_message.text and not d.get('busy'):
         return await topup(c,u.effective_message,u.effective_user.id,d,u.effective_message.text)
     return await wallet_receive(u,c)
+
+# V18: help navigation only.
+help_previous_callback = callback
+async def callback(u,c):
+    q=u.callback_query; x=q.data; uid=q.from_user.id; m=q.message
+    if x!='help' and not x.startswith('guide:') or c.user_data.get('busy'):
+        return await help_previous_callback(u,c)
+    track(u); await q.answer()
+    back=[(t(uid,'🔙 الرجوع للدليل','🔙 Back to guide'),'help')]
+    if x=='help':
+        msg=t(uid,'📚 دليل استخدام Attendance Pro\n━━━━━━━━━━━━━━\n1️⃣ ملف البصمة\nارفع Excel أو CSV فيه كود الموظف ID وتاريخ ووقت البصمة Timestamp.\n\n2️⃣ إعدادات العمل\nراجع الفترة ومواعيد العمل والراحة الأسبوعية والتأخير والانصراف والإضافي.\n\n3️⃣ بيانات إضافية (اختيارية)\n👥 أسماء الموظفين: لإظهار الأسماء والأقسام.\n🏖️ الإجازات والأذونات: لتسجيل الإجازات والأذونات المعتمدة.\n📅 العطلات الرسمية: لتحديد أيام العطلات.\n🕐 الشيفتات المختلفة: لتحديد مواعيد عمل خاصة أو ليلية.\n\n4️⃣ إنشاء التقرير\nراجع الإعدادات واضغط إنشاء التقرير لاستلام Excel.\n\n💡 ملف البصمة وحده كافي؛ البيانات الإضافية بتساعدك تحصل على نتائج أدق.','📚 Attendance Pro user guide\n━━━━━━━━━━━━━━\n1️⃣ Fingerprint file\nUpload Excel or CSV with employee ID and Timestamp.\n\n2️⃣ Work settings\nReview the period, work hours, weekly rest, lateness, early departure and overtime.\n\n3️⃣ Optional data\n👥 Employee names: show names and departments.\n🏖️ Leaves and permissions: record approved absences and permissions.\n📅 Public holidays: specify holiday dates.\n🕐 Shifts: specify different or overnight schedules.\n\n4️⃣ Generate report\nReview settings and generate your Excel report.\n\n💡 Only the fingerprint file is required; optional data improves accuracy.')
+        return await panel(c,m,msg,kb([(t(uid,'📊 محتويات التقرير','📊 Report contents'),'guide:report')],[(t(uid,'📥 النماذج الجاهزة','📥 Templates'),'guide:templates')],[(t(uid,'❓ الأسئلة الشائعة','❓ FAQ'),'guide:faq')],[(t(uid,'🚀 إنشاء تقرير جديد','🚀 New report'),'new')],[(t(uid,'🏠 القائمة الرئيسية','🏠 Home'),'home')]))
+    if x=='guide:report':
+        msg=t(uid,'📊 محتويات تقرير Excel\n━━━━━━━━━━━━━━\n• Dashboard: نظرة عامة.\n• Attendance Summary: ملخص لكل موظف.\n• Daily Attendance: تفاصيل كل يوم.\n• Monthly Attendance: جدول الحضور الشهري.\n• Attendance Issues: حالات تحتاج مراجعة.\n• Payroll Summary: بيانات الحضور اللازمة للمرتبات، بدون حساب الرواتب.','📊 Excel report contents\n━━━━━━━━━━━━━━\n• Dashboard: overview.\n• Attendance Summary: employee totals.\n• Daily Attendance: daily details.\n• Monthly Attendance: monthly attendance grid.\n• Attendance Issues: records needing review.\n• Payroll Summary: attendance inputs for payroll, not salary calculations.')
+        return await panel(c,m,msg,kb(back))
+    if x=='guide:faq':
+        msg=t(uid,'❓ الأسئلة الشائعة\n━━━━━━━━━━━━━━\nهل لازم أعدل ملف البصمة؟\nلا، لو فيه ID و Timestamp بصيغة مدعومة.\n\nهل لازم أضيف الأسماء؟\nلا، الأكواد كافية.\n\nهل الشيفتات الليلية مدعومة؟\nأيوه.\n\nهل البصمة الناقصة غياب؟\nلا، حالة تحتاج مراجعة.\n\nهل البوت بيحسب المرتبات؟\nلا، بيجهز بيانات الحضور للمرتبات.\n\nموظف مبصمش طول الفترة؟\nضيفه في قائمة الموظفين عشان يظهر.','❓ Frequently asked questions\n━━━━━━━━━━━━━━\nMust I edit the fingerprint file?\nNo, if it contains supported ID and Timestamp columns.\n\nAre employee names required?\nNo, IDs are enough.\n\nAre overnight shifts supported?\nYes.\n\nIs a missing punch an absence?\nNo, it needs review.\n\nDoes the bot calculate salaries?\nNo, it prepares attendance inputs.\n\nEmployee with no punches in the period?\nInclude them in the employee roster.')
+        return await panel(c,m,msg,kb(back))
+    labels={'file':('ملف البصمة','Fingerprint file'),'roster':('أسماء الموظفين','Employee roster'),'leaves':('الإجازات والأذونات','Leaves and permissions'),'holidays':('العطلات الرسمية','Public holidays'),'shifts':('الشيفتات المختلفة','Shifts')}
+    if x.startswith('guide:download:'):
+        kind=x.split(':')[-1]
+        if kind not in labels:return
+        await m.reply_document(template(kind),filename=kind+'_template.xlsx')
+        old=c.user_data.pop('_panel',None)
+        if old:
+            try: await c.bot.delete_message(m.chat_id,old)
+            except Exception: pass
+    return await panel(c,m,t(uid,'📥 النماذج الجاهزة\nاختار النموذج، املأ صفحة Data واستعين بصفحة Example.','📥 Ready-to-use templates\nChoose a template, fill the Data sheet and refer to Example.'),kb(*[[(t(uid,*label),'guide:download:'+kind)] for kind,label in labels.items()],back))
 
 if __name__=='__main__':main()
