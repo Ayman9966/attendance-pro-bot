@@ -328,13 +328,38 @@ async def options(c,m,uid,d):
     await panel(c,m,tr(uid,'⚙️ اختار الإعداد المطلوب','⚙️ Choose a setting'),kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],[(tr(uid,'إعدادات متقدمة','Advanced settings'),'advanced')],backrow(uid)))
 SPECS={'file':(['ID','Timestamp'],['1001','2026-11-01 08:00:00']), 'roster':(['ID','Name','Department'],['1001','Ahmed','HR']), 'leaves':(['ID','From','To','Type','Minutes'],['1001','2026-11-01','2026-11-01','leave',0]), 'shifts':(['ID','Date','Start','End'],['1001','2026-11-01','08:00','17:00']), 'holidays':(['Date'],['2026-11-01'])}
 def template(kind):
-    cols,example=SPECS[kind]; buf=io.BytesIO(); w=xlsxwriter.Workbook(buf,{'in_memory':True}); s=w.add_worksheet('Data'); h=w.add_format({'bold':True,'bg_color':'#17365D','font_color':'white'}); s.write_row(0,0,cols,h); s.set_column(0,len(cols)-1,24); s.freeze_panes(1,0); s.autofilter(0,0,500,len(cols)-1)
+    cols,example=SPECS[kind]
+    examples={
+        'file': [['1001','2026-11-02 08:00:00'],['1001','2026-11-02 17:00:00'],['1002','2026-11-02 08:15:00']],
+        'roster': [['1001','أحمد محمد','HR'],['1002','محمود علي','Accounts'],['1003','محمد حسن','Production']],
+        'leaves': [['1001','2026-11-05','2026-11-07','leave',0],['1002','2026-11-10','2026-11-10','late',60],['1003','2026-11-15','2026-11-15','early',30]],
+        'holidays': [['2026-11-10'],['2026-11-20'],['2026-11-21']],
+        'shifts': [['1001','2026-11-05','07:00','15:00'],['1002','2026-11-05','14:00','22:00'],['1003','2026-11-05','22:00','06:00']]}
+    notes={
+        'file': [('ID: fingerprint employee code','ID: كود الموظف على جهاز البصمة'),('Timestamp: date and time of each punch','Timestamp: تاريخ ووقت كل بصمة')],
+        'roster': [('ID: exact fingerprint code; one row per employee','ID: نفس كود البصمة؛ صف واحد لكل موظف'),('Name: employee name; Department: optional','Name: اسم الموظف؛ Department: القسم اختياري'),('Include employees with no punches if needed','ضيف الموظفين اللي مبصموش طول الفترة لو محتاج تحسب غيابهم')],
+        'leaves': [('ID: exact fingerprint employee code','ID: نفس كود الموظف على جهاز البصمة'),('From / To: inclusive dates; same date for permissions','From / To: من وإلى تاريخ شاملين؛ الإذن في يوم واحد'),('leave: full-day leave; Minutes = 0','leave: إجازة يوم كامل أو أكثر؛ الدقائق = صفر'),('late: approved late arrival; Minutes = approved minutes','late: إذن تأخير؛ اكتب عدد الدقائق المسموح بها'),('early: approved early departure; Minutes = approved minutes','early: إذن انصراف مبكر؛ اكتب عدد الدقائق المسموح بها')],
+        'holidays': [('Date: one public holiday per row','Date: تاريخ كل عطلة رسمية في صف منفصل'),('Do not enter weekly rest days here','متضيفش الراحة الأسبوعية هنا؛ موجودة في إعدادات البوت'),('Example dates are fictional, not official holidays','التواريخ في المثال افتراضية وليست عطلات رسمية')],
+        'shifts': [('ID: exact fingerprint employee code','ID: نفس كود الموظف على جهاز البصمة'),('Date: shift start date; one shift per employee per day','Date: تاريخ بداية الشيفت؛ شيفت واحد لكل موظف في اليوم'),('Start / End: 24-hour time, e.g. 07:00','Start / End: وقت البداية والنهاية بنظام 24 ساعة'),('22:00 to 06:00 ends the following day','22:00 إلى 06:00 يعني نهاية الشيفت في اليوم التالي'),('Only enter exceptions to the default work schedule','ضيف بس الموظفين اللي مواعيدهم مختلفة عن النظام الأساسي')]}
+    buf=io.BytesIO(); w=xlsxwriter.Workbook(buf,{'in_memory':True}); s=w.add_worksheet('Data'); a=w.add_worksheet('Example')
+    h=w.add_format({'bold':True,'bg_color':'#17365D','font_color':'white','valign':'vcenter'})
+    note=w.add_format({'text_wrap':True,'valign':'vcenter','font_color':'#17365D','bg_color':'#EFF6FF'})
+    for sheet in (s,a):
+        sheet.write_row(0,0,cols,h); sheet.set_row(0,28); sheet.freeze_panes(1,0); sheet.hide_gridlines(2)
+    s.autofilter(0,0,500,len(cols)-1)
     for j,k in enumerate(cols):
-        if k=='ID': s.set_column(j,j,20,w.add_format({'num_format':'@'}))
-        if k in ('Date','From','To'): s.data_validation(1,j,5000,j,{'validate':'date','criteria':'between','minimum':datetime(2000,1,1),'maximum':datetime(2100,1,1)}); s.set_column(j,j,24,w.add_format({'num_format':'yyyy-mm-dd'}))
+        optional=k=='Department'; fmt={'bg_color':'#E8F3FF' if optional else '#FFF8DF','num_format':'@' if k in ('ID','Start','End') else 'General'}
+        if k in ('Date','From','To'): fmt['num_format']='yyyy-mm-dd'; s.data_validation(1,j,5000,j,{'validate':'date','criteria':'between','minimum':datetime(2000,1,1),'maximum':datetime(2100,1,1)})
         if k=='Minutes': s.data_validation(1,j,5000,j,{'validate':'integer','criteria':'between','minimum':0,'maximum':1440})
         if k=='Type': s.data_validation(1,j,5000,j,{'validate':'list','source':['leave','late','early']})
-    a=w.add_worksheet('Example'); a.write_row(0,0,cols,h); a.write_row(1,0,example); a.set_column(0,len(cols)-1,24); a.write(4,0,'Fill Data only / املأ صفحة Data فقط'); a.write(5,0,'leave = إجازة | late = إذن تأخير | early = إذن انصراف'); w.close(); return buf.getvalue()
+        s.set_column(j,j,28 if k in ('Name','Timestamp') else 20,w.add_format(fmt)); a.set_column(j,j,24)
+    for i,row in enumerate(examples[kind],1): a.write_row(i,0,row)
+    last=max(3,len(cols)-1); a.set_column(len(cols),last,24) if len(cols)<=last else None
+    r=len(examples[kind])+3
+    a.merge_range(r,0,r,last,'Instructions / التعليمات — Fill Data only / املأ صفحة Data فقط',h); a.set_row(r,28)
+    for en,ar in [('Keep the original headers; examples are for guidance only','متغيرش أسماء الأعمدة؛ الأمثلة للتوضيح فقط')]+notes[kind]:
+        r+=1; a.merge_range(r,0,r,last,en+'\n'+ar,note); a.set_row(r,40)
+    w.close(); return buf.getvalue()
 async def extras(c,m,uid,d):
     return await config(c,m,uid,d)
 async def upload_screen(c,m,uid,d,k):
