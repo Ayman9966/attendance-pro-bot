@@ -305,9 +305,25 @@ def config_text(uid,d):
     if ar:
         return f"📋 مراجعة إعدادات التقرير\nتأكد من صحة الإعدادات قبل إنشاء التقرير.\n━━━━━━━━━━━━━━\n📁 بيانات التقرير\nالملف: {filename}\nمن: {dt(s['from_date'])}\nإلى: {dt(s['to_date'])}\n\n🕒 نظام العمل\nبداية العمل: {clock(s['start'])}\nنهاية العمل: {clock(s['end'])}\nالاستراحة: {s['break_min']} دقيقة\nالراحة الأسبوعية: {off}\nأساس حساب الشهر: {basis}\n\n⚙️ قواعد الحضور والانصراف\nسماح التأخير: {s['late']} دقيقة\nسماح الانصراف المبكر: {s['early']} دقيقة\nالحد الأدنى للإضافي: {s['ot']} دقيقة\nإضافي أيام الراحة: {rest}{grace_note}"
     return f"📋 Review report settings\nCheck your settings before generating the report.\n━━━━━━━━━━━━━━\n📁 Report details\nFile: {filename}\nFrom: {dt(s['from_date'])}\nTo: {dt(s['to_date'])}\n\n🕒 Work schedule\nStart: {clock(s['start'])}\nEnd: {clock(s['end'])}\nBreak: {s['break_min']} min\nWeekly off: {off}\nMonth basis: {basis}\n\n⚙️ Attendance rules\nLate allowance: {s['late']} min\nEarly departure allowance: {s['early']} min\nMinimum overtime: {s['ot']} min\nRest-day overtime: {rest}{grace_note}"
-async def config(c,msg,uid,d):
+def optional_button(uid,d,k,ar,en):
+    label=tr(uid,ar,en)
+    if k not in d: return ('➕ '+label,'aux:'+k)
+    df=pd.read_csv(io.BytesIO(d[k]),dtype=str,keep_default_na=False)
+    count=df['ID'].nunique() if k=='roster' else df['Date'].nunique() if k=='holidays' else len(df)
+    return (f'✅ {label} ({count})','aux:'+k)
+
+async def config(c,msg,uid,d,received=False):
     d['stage']='config'
-    await panel(c,msg,config_text(uid,d),kb([(tr(uid,'✅ تأكيد وإنشاء التقرير','✅ Confirm and generate'),'run')],[(tr(uid,'✏️ تعديل الإعدادات','✏️ Edit settings'),'options'),(tr(uid,'📎 ملفات إضافية','📎 Optional files'),'extras')],[(tr(uid,'🏠 القائمة الرئيسية','🏠 Home'),'home')]))
+    text=config_text(uid,d)
+    if received:
+        text=tr(uid,'✅ تم استلام الملف\nعدد الموظفين المكتشفين: ','✅ File received\nDetected employees: ')+str(d['count'])+'\n'+text
+    text+='\n\n'+tr(uid,'📎 تقدر تضيف للتقرير (اختياري):','📎 Optional report data:')
+    await panel(c,msg,text,kb(
+        [optional_button(uid,d,'roster','أسماء الموظفين','Employee names'),optional_button(uid,d,'leaves','إجازات وأذونات','Leaves & permissions')],
+        [optional_button(uid,d,'holidays','عطلات رسمية','Public holidays'),optional_button(uid,d,'shifts','شيفتات مختلفة','Different shifts')],
+        [(tr(uid,'✏️ تعديل الإعدادات','✏️ Edit settings'),'options')],
+        [(tr(uid,'🚀 إنشاء التقرير','🚀 Generate report'),'run')],
+        [(tr(uid,'🏠 القائمة الرئيسية','🏠 Home'),'home')]))
 async def options(c,m,uid,d):
     await panel(c,m,tr(uid,'⚙️ اختار الإعداد المطلوب','⚙️ Choose a setting'),kb([(tr(uid,'الوردية','Shift'),'edit:shift'),(tr(uid,'الراحة الأسبوعية','Weekly off'),'edit:weekend')],[(tr(uid,'التأخير','Late'),'pick:late'),(tr(uid,'المبكر','Early'),'pick:early'),(tr(uid,'الإضافي','Overtime'),'pick:ot')],[(tr(uid,'أساس الشهر','Month basis'),'basis'),(tr(uid,'مدة الاستراحة','Break'),'pick:break_min')],[(tr(uid,'الفترة','Period'),'edit:period'),(tr(uid,'إضافي الراحة','Rest OT'),'rest')],[(tr(uid,'إعدادات متقدمة','Advanced settings'),'advanced')],backrow(uid)))
 SPECS={'file':(['ID','Timestamp'],['1001','2026-11-01 08:00:00']), 'roster':(['ID','Name','Department'],['1001','Ahmed','HR']), 'leaves':(['ID','From','To','Type','Minutes'],['1001','2026-11-01','2026-11-01','leave',0]), 'shifts':(['ID','Date','Start','End'],['1001','2026-11-01','08:00','17:00']), 'holidays':(['Date'],['2026-11-01'])}
@@ -320,10 +336,7 @@ def template(kind):
         if k=='Type': s.data_validation(1,j,5000,j,{'validate':'list','source':['leave','late','early']})
     a=w.add_worksheet('Example'); a.write_row(0,0,cols,h); a.write_row(1,0,example); a.set_column(0,len(cols)-1,24); a.write(4,0,'Fill Data only / املأ صفحة Data فقط'); a.write(5,0,'leave = إجازة | late = إذن تأخير | early = إذن انصراف'); w.close(); return buf.getvalue()
 async def extras(c,m,uid,d):
-    rows=[]
-    for k,ar,en in [('roster','الموظفين','Employees'),('leaves','الإجازات والأذونات','Leaves & permissions'),('holidays','العطلات','Holidays'),('shifts','الورديات','Shifts')]:
-        rows.append([( ('✓ ' if k in d else '')+tr(uid,ar,en),'aux:'+k)])
-    await panel(c,m,tr(uid,'📎 ملفات اختيارية — اختار الملف أو ارجع للمتابعة','📎 Optional files — choose a file or go back'),kb(*rows,backrow(uid)))
+    return await config(c,m,uid,d)
 async def upload_screen(c,m,uid,d,k):
     d['stage']='file' if k=='file' else 'aux:'+k
     await panel(c,m,tr(uid,'ارفع ملف Excel أو CSV، أو حمّل نموذج جاهز للتعبئة.','Upload Excel or CSV, or download a blank template.'),kb([(tr(uid,'📥 تحميل نموذج','📥 Download template'),'template:'+k)],[(tr(uid,'حذف الملف','Remove file'),'remove:'+k)] if k in d and k!='file' else backrow(uid),backrow(uid)) if k in d and k!='file' else kb([(tr(uid,'📥 تحميل نموذج','📥 Download template'),'template:'+k)],backrow(uid)))
@@ -443,7 +456,7 @@ async def receive(u,c):
         try: await m.delete()
         except Exception: pass
         if k=='file': d['stage']='config'
-        if k=='file': return await panel(c,m,tr(uid,'✅ تم استلام الملف\nعدد الموظفين المكتشفين: ','✅ File received\nDetected employees: ')+str(d['count'])+'\n'+config_text(uid,d),kb([(tr(uid,'متابعة وإنشاء التقرير','Generate report'),'run')],[(tr(uid,'تعديل الإعدادات','Settings'),'options'),(tr(uid,'ملفات إضافية','Optional files'),'extras')],[(tr(uid,'الرئيسية','Home'),'home')]))
+        if k=='file': return await config(c,m,uid,d,received=True)
         return await extras(c,m,uid,d)
     if stage.startswith('custom:') and m.text:
         k=stage[7:]; v=m.text.strip(); s=d['settings']
